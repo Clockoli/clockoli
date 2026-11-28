@@ -1908,12 +1908,15 @@ async function handle(message, sender) {
       }
       const expected = message.type === 'SAVE_QUEUED_START_AS_TIME'
         ? 'destinationId,edits,id,type' : message.type === 'CONFIRM_SAVED_QUEUED_START'
-          ? 'destinationId,id,savedSha,type' : 'destinationId,id,type';
+          ? (Object.hasOwn(message, 'reviewedStop') ? 'destinationId,id,reviewedStop,savedSha,type' : 'destinationId,id,savedSha,type')
+          : 'destinationId,id,type';
       if (Object.keys(message).sort().join(',') !== expected
           || typeof message.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(message.id)
           || (message.type === 'SAVE_QUEUED_START_AS_TIME' && !validConflictEntryEdits(message.edits))
           || (message.type === 'CONFIRM_SAVED_QUEUED_START'
-            && (typeof message.savedSha !== 'string' || !/^[a-f0-9]{40}$/.test(message.savedSha)))) {
+            && (typeof message.savedSha !== 'string' || !/^[a-f0-9]{40}$/.test(message.savedSha)
+              || (Object.hasOwn(message, 'reviewedStop') && (typeof message.reviewedStop !== 'string'
+                || message.reviewedStop.length > 50000))))) {
         throw new Error('Invalid queued Start recovery request.');
       }
       const destinationId = await requireConfiguredDestinationId(store, message.destinationId);
@@ -1923,7 +1926,8 @@ async function handle(message, sender) {
         return tracker.getQueuedStartRecoveryContext(message.id);
       }
       const result = message.type === 'CONFIRM_SAVED_QUEUED_START'
-        ? await tracker.confirmSavedQueuedStart(message.id, message.savedSha)
+        ? await tracker.confirmSavedQueuedStart(message.id, message.savedSha,
+          ...(Object.hasOwn(message, 'reviewedStop') ? [message.reviewedStop] : []))
         : await tracker.saveQueuedStartAsCompletedTime(message.id, message.edits);
       requestPendingSync();
       return result;
