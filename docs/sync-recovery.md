@@ -48,6 +48,6 @@ Closing the dialog never discards queued time. Saved entries that already overla
 
 ## Related guides
 
-- [Add and edit time](editing-time.md)
-- [Sync and offline work](sync.md)
-- [Troubleshooting](troubleshooting.md#synchronization-and-conflicts)
+- [Add and edit time](editing-time.md) — normal editing and adding workflows
+- [Sync and offline work](sync.md) — background syncing, retry, and conflict behavior
+- [Troubleshooting](troubleshooting.md#synchronization-and-conflicts) — symptoms and first recovery steps
