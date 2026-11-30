@@ -2269,12 +2269,15 @@ async function handle(message, sender) {
       }
       const expected = message.type === 'SAVE_QUEUED_START_AS_TIME'
         ? 'destinationId,edits,id,type' : message.type === 'CONFIRM_SAVED_QUEUED_START'
-          ? 'destinationId,id,savedSha,type' : 'destinationId,id,type';
+          ? (Object.hasOwn(message, 'reviewedStop') ? 'destinationId,id,reviewedStop,savedSha,type' : 'destinationId,id,savedSha,type')
+          : 'destinationId,id,type';
       if (Object.keys(message).sort().join(',') !== expected
           || typeof message.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(message.id)
           || (message.type === 'SAVE_QUEUED_START_AS_TIME' && !validConflictEntryEdits(message.edits))
           || (message.type === 'CONFIRM_SAVED_QUEUED_START'
-            && (typeof message.savedSha !== 'string' || !/^[a-f0-9]{40}$/.test(message.savedSha)))) {
+            && (typeof message.savedSha !== 'string' || !/^[a-f0-9]{40}$/.test(message.savedSha)
+              || (Object.hasOwn(message, 'reviewedStop') && (typeof message.reviewedStop !== 'string'
+                || message.reviewedStop.length > 50000))))) {
         throw new Error('Invalid queued Start recovery request.');
       }
       const destinationId = await requireConfiguredDestinationId(store, message.destinationId);
@@ -2284,7 +2287,8 @@ async function handle(message, sender) {
         return tracker.getQueuedStartRecoveryContext(message.id);
       }
       const result = message.type === 'CONFIRM_SAVED_QUEUED_START'
-        ? await tracker.confirmSavedQueuedStart(message.id, message.savedSha)
+        ? await tracker.confirmSavedQueuedStart(message.id, message.savedSha,
+          ...(Object.hasOwn(message, 'reviewedStop') ? [message.reviewedStop] : []))
         : await tracker.saveQueuedStartAsCompletedTime(message.id, message.edits);
       requestPendingSync();
       return result;
@@ -2292,15 +2296,19 @@ async function handle(message, sender) {
     case 'GET_PENDING_COMPLETION_CONFLICT':
     case 'EDIT_PENDING_COMPLETION_CONFLICT':
     case 'DELETE_PENDING_COMPLETION_CONFLICT':
+    case 'RETRY_PENDING_COMPLETION_CONFLICT':
     case 'CONFIRM_SAVED_COMPLETION_CONFLICT': {
       if (sender?.url !== chrome.runtime.getURL('src/times/times.html')) {
         throw new Error('Only Activity can resolve a stopped-time conflict.');
       }
       const keys = Object.keys(message).sort().join(',');
       const expected = message.type === 'EDIT_PENDING_COMPLETION_CONFLICT'
-        ? 'destinationId,edits,id,type' : 'destinationId,id,type';
+        ? 'destinationId,edits,id,type' : message.type === 'RETRY_PENDING_COMPLETION_CONFLICT'
+          ? 'activeSha,destinationId,id,type' : 'destinationId,id,type';
       if (keys !== expected || typeof message.id !== 'string'
           || !/^[a-zA-Z0-9_-]{1,128}$/.test(message.id)
+          || (message.type === 'RETRY_PENDING_COMPLETION_CONFLICT'
+            && (typeof message.activeSha !== 'string' || !/^[a-f0-9]{40}$/.test(message.activeSha)))
           || (message.type === 'EDIT_PENDING_COMPLETION_CONFLICT' && !validConflictEntryEdits(message.edits))) {
         throw new Error('Invalid stopped-time conflict request.');
       }
@@ -2312,6 +2320,11 @@ async function handle(message, sender) {
       }
       if (message.type === 'EDIT_PENDING_COMPLETION_CONFLICT') {
         const result = await tracker.editPendingCompletionConflict(message.id, message.edits);
+        requestPendingSync();
+        return result;
+      }
+      if (message.type === 'RETRY_PENDING_COMPLETION_CONFLICT') {
+        const result = await tracker.retryPendingCompletionConflict(message.id, message.activeSha);
         requestPendingSync();
         return result;
       }

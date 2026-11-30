@@ -2143,6 +2143,22 @@
       .map(write => [write.id, write.operation, write.subjects]));
   }
 
+  function savedStartConflict(item) {
+    return item.operation === 'startTimer' && item.stage === 'startNext'
+      && (item.conflictReason === 'queued_start_already_saved'
+        || (item.conflictReason === 'add_time_overlap_changed' && /already has a saved completion on GitHub/i.test(item.lastError || '')));
+  }
+
+  function recheckTimeConflict(item) {
+    stoppedOverlapDetails.delete(`${item.destinationId}:${item.id}`);
+    syncIssueError = '';
+    // Start the read before rendering: a previous null result and an empty
+    // cache otherwise have identical detail signatures.
+    loadTimeConflict(item);
+    syncIssuesSignature = null;
+    renderSyncIssues();
+  }
+
   function loadTimeConflict(item) {
     const key = `${item.destinationId}:${item.id}`;
     if (stoppedOverlapDetails.has(key)) return;
@@ -2168,7 +2184,7 @@
       ? 'GET_PENDING_COMPLETION_CONFLICT'
       : item.operation === 'editActiveStart' ? 'GET_ACTIVE_START_CONFLICT'
         : item.operation === 'startTimer' && item.stage === 'startNext'
-          && !relatedQueuedCompletion(item) ? 'GET_QUEUED_START_RECOVERY'
+          && (savedStartConflict(item) || !relatedQueuedCompletion(item)) ? 'GET_QUEUED_START_RECOVERY'
           : 'GET_STOPPED_OVERLAP';
     void send({ type: requestType, destinationId: item.destinationId, id: item.id })
       .then(data => settle({ data }))
@@ -2193,11 +2209,7 @@
         const notice = el('div', undefined, 'sync-conflict-stale');
         notice.setAttribute('role', 'status');
         notice.append(el('p', 'The queued timer changed. Recheck the details before resolving this conflict.'),
-          button('Recheck GitHub', 'secondary', () => {
-            stoppedOverlapDetails.delete(key);
-            syncIssuesSignature = null;
-            renderSyncIssues();
-          }));
+          button('Recheck GitHub', 'secondary', () => recheckTimeConflict(item)));
         detail.prepend(notice);
       }
       for (const control of detail.querySelectorAll(
@@ -2327,10 +2339,12 @@
   }
 
   async function confirmSavedQueuedStart(item, recovery, trigger) {
+    if (recovery.differs && !globalThis.confirm('Keep the saved GitHub time and discard the different pending Stop? Later edits stay queued.')) return;
     trigger.disabled = true;
     try {
       const result = await send({ type: 'CONFIRM_SAVED_QUEUED_START',
-        destinationId: item.destinationId, id: item.id, savedSha: recovery.savedSha });
+        destinationId: item.destinationId, id: item.id, savedSha: recovery.savedSha,
+        ...(recovery.reviewedStop ? { reviewedStop: recovery.reviewedStop } : {}) });
       if (!result?.confirmed) throw new Error('GitHub did not confirm this saved time. The queued Start was kept.');
       stoppedOverlapDetails.delete(item.destinationId + ':' + item.id);
       syncIssueError = ''; recentLoaded = false;
@@ -2460,16 +2474,37 @@
     return actions;
   }
 
+  async function retryPendingCompletionConflict(item, data, trigger) {
+    trigger.disabled = true;
+    try {
+      const result = await send({ type: 'RETRY_PENDING_COMPLETION_CONFLICT',
+        destinationId: item.destinationId, id: item.id, activeSha: data.activeSha });
+      stoppedOverlapDetails.delete(item.destinationId + ':' + item.id);
+      syncIssueError = result?.resolved === false
+        ? 'GitHub has not confirmed the Stop yet. Your time remains saved in this browser.' : '';
+      recentLoaded = false;
+      await refreshState(true, true);
+      if (result?.resolved) void refreshRecent(true).catch(setError);
+    } catch (error) {
+      stoppedOverlapDetails.delete(item.destinationId + ':' + item.id);
+      syncIssueError = error?.message || 'Could not retry the Stop. Your time remains saved in this browser.';
+      syncIssuesSignature = null; renderSyncIssues();
+    } finally { trigger.disabled = false; }
+  }
+
   function renderPendingCompletionConflict(box, item, data) {
     if (data?.kind !== 'pending_completion' || !data.blocked) return false;
     const pair = el('div', undefined, 'sync-overlap-pair');
     if (data.remote) pair.append(queuedConflictCard('Current timer on GitHub · still running', data.remote));
     if (data.next) pair.append(queuedConflictCard('Next timer · queued in this browser', data.next));
     const pending = queuedConflictCard('Pending time · saved in this browser', data.blocked);
-    if (data.canConfirm) {
+    if (data.canRetry || data.canConfirm) {
       const actions = el('div', undefined, 'entry-actions sync-overlap-actions');
-      const confirm = button('Confirm saved time', 'primary sync-resolution-apply', () =>
-        confirmSavedCompletionConflict(item, confirm));
+      const confirm = data.canRetry
+        ? button('Retry Stop', 'primary sync-resolution-apply', () =>
+          retryPendingCompletionConflict(item, data, confirm))
+        : button('Confirm saved time', 'primary sync-resolution-apply', () =>
+          confirmSavedCompletionConflict(item, confirm));
       actions.append(confirm);
       pending.append(actions);
     } else {
@@ -2484,6 +2519,19 @@
       ? 'Resolve the stopped time first. The next timer stays queued and will be checked separately against GitHub. It will never overwrite a newer running timer automatically.'
       : 'Edit pending time to choose a free interval or task. Delete pending time only if you want to discard the locally tracked time. Clockoli checks GitHub before either action.',
       'muted'));
+    if (!data.canRetry && !data.canConfirm && !data.canEdit && !data.canDelete) {
+      pair.append(button('Recheck GitHub', 'secondary', () => {
+        stoppedOverlapDetails.delete(item.destinationId + ':' + item.id);
+        syncIssuesSignature = null; renderSyncIssues();
+      }));
+    }
+    const technical = el('details', undefined, 'sync-conflict-technical');
+    technical.append(el('summary', 'Technical details'),
+      el('p', `Operation: ${safeQueueDetail(item.operation || 'unknown')} · `
+        + `Stage: ${safeQueueDetail(item.stage || 'unknown')} · `
+        + `Reason: ${safeQueueDetail(item.conflictReason || 'not provided')}`, 'muted'));
+    if (item.lastError) technical.append(el('p', `Last sync error: ${safeQueueDetail(item.lastError)}`, 'muted'));
+    pair.append(technical);
     box.append(pair);
     return true;
   }
@@ -2572,11 +2620,13 @@
       pair.append(el('p', data.editBlockedReason || 'The queued entries must be checked before editing.',
         'sync-overlap-unavailable'));
     }
-    if (data.verified === false) pair.append(button('Recheck GitHub entry', 'secondary', () => {
-      stoppedOverlapDetails.delete(`${item.destinationId}:${item.id}`);
-      syncIssuesSignature = null;
-      renderSyncIssues();
-    }));
+    if (data.verified === false) {
+      if (data.checkError) pair.append(el('p', data.checkError, 'muted'));
+      const recheck = button(data.checking ? 'Checking GitHub…' : 'Recheck GitHub entry',
+        'secondary', () => recheckTimeConflict(item));
+      recheck.disabled = Boolean(data.checking);
+      pair.append(recheck);
+    }
     const options = [];
     if (data.editable === true && verifiedPrevious
         && new Date(previous.endedAt) < new Date(blocked.endedAt)) {
@@ -2813,6 +2863,8 @@
     const oneStoppedOverlap = oneConflict
       && (conflicts[0].operation === 'editActiveStart'
         || conflicts[0].stage === 'startNext' && conflicts[0].conflictReason === 'add_time_overlap_changed'
+          && !savedStartConflict(conflicts[0])
+          && !stoppedOverlapDetails.get(`${conflicts[0].destinationId}:${conflicts[0].id}`)?.data?.alreadySaved
           && Boolean(relatedQueuedCompletion(conflicts[0], writes)));
     const banner = el('section', undefined, 'sync-status-banner has-conflicts');
     banner.setAttribute('role', 'alert');
@@ -2897,7 +2949,7 @@
     // is queued (notably a still-running Start). Rebuild those as before.
     const reviewedTimeConflict = selected.status === 'conflict'
       && (selected.operation === 'editActiveStart'
-        || ['active_missing_no_completion', 'active_changed_no_completion'].includes(selected.conflictReason)
+        || ['active_missing_no_completion', 'active_changed_no_completion', 'queued_start_already_saved'].includes(selected.conflictReason)
         || (selected.stage === 'startNext' && selected.conflictReason === 'add_time_overlap_changed'
           && Boolean(relatedQueuedCompletion(selected, writes))));
     if (reviewedTimeConflict && currentDialog?.open
@@ -3023,17 +3075,17 @@
       };
       const unsaved = isPendingCompletionConflict(item);
       const savedWithNewerTimer = item.stage === 'clearActive' && item.conflictReason === 'completion_saved_newer_timer';
-      const changedAddTime = item.stage === 'startNext' && item.conflictReason === 'add_time_overlap_changed';
+      const alreadySavedStart = savedStartConflict(item);
+      const changedAddTime = item.stage === 'startNext' && item.conflictReason === 'add_time_overlap_changed' && !alreadySavedStart;
       const blockedRemoteStart = item.stage === 'startNext' && item.conflictReason === 'queued_start_remote_active';
-      const completion = (changedAddTime || blockedRemoteStart) ? relatedQueuedCompletion(item) : null;
-      const queuedStartRecovery = (changedAddTime || blockedRemoteStart)
+      const completion = (changedAddTime || blockedRemoteStart || alreadySavedStart) ? relatedQueuedCompletion(item) : null;
+      const queuedStartRecovery = alreadySavedStart || (changedAddTime || blockedRemoteStart)
         && item.operation === 'startTimer' && !relatedQueuedCompletion(item);
       const overlapKey = `${item.destinationId}:${item.id}`;
       if ((unsaved || changedAddTime && completion || queuedStartRecovery || item.operation === 'editActiveStart')
           && timesMode && syncIssuesOpen && !stoppedOverlapDetails.has(overlapKey)) loadTimeConflict(item);
       const overlapState = stoppedOverlapDetails.get(overlapKey);
-      const startRecovery = queuedStartRecovery && overlapState?.data?.kind === 'queued_start_recovery'
-        ? overlapState.data : null;
+      const startRecovery = overlapState?.data?.kind === 'queued_start_recovery' ? overlapState.data : null;
       const activeOnGitHub = startRecovery?.remote ?? null;
       const localPair = changedAddTime && completion ? projectedStoppedOverlap(item, completion) : null;
       const laterChanges = changedAddTime && (pageState.pendingWrites ?? []).slice((pageState.pendingWrites ?? []).indexOf(item) + 1)
@@ -3131,8 +3183,7 @@
       if (unsaved && timesMode) {
         box.replaceChildren(el('p', overlapState?.error || 'The queued Stop could not be verified yet. Your local time is still saved in this browser.'),
           button('Recheck GitHub', 'secondary', () => {
-            stoppedOverlapDetails.delete(overlapKey);
-            syncIssuesSignature = null; renderSyncIssues();
+            recheckTimeConflict(item);
           }));
         container.append(box);
         continue;
@@ -3145,8 +3196,7 @@
       if (queuedStartRecovery && timesMode && overlapState?.error) {
         box.append(el('p', overlapState.error, 'muted'),
           button('Recheck GitHub', 'secondary', () => {
-            stoppedOverlapDetails.delete(overlapKey);
-            syncIssuesSignature = null; renderSyncIssues();
+            recheckTimeConflict(item);
           }));
         container.append(box);
         continue;
@@ -3154,7 +3204,13 @@
       if (startRecovery?.alreadySaved && timesMode) {
         box.replaceChildren(el('strong', 'This timer is already recorded on GitHub'),
           el('p', startRecovery.reason || 'Review the saved completion before clearing the local conflict.', 'muted'));
-        if (queuedStart) box.append(queuedConflictCard('Queued Start · saved in this browser', queuedStart));
+        if (startRecovery.pending) {
+          const pending = startRecovery.pending;
+          const card = queuedConflictCard('Pending time · saved in this browser', pending);
+          if (pending.description) card.append(el('p', pending.description));
+          card.append(el('p', pending.billable === false ? 'Non-billable' : 'Billable', 'muted'));
+          box.append(card);
+        } else if (queuedStart) box.append(queuedConflictCard('Queued Start · saved in this browser', queuedStart));
         if (startRecovery.saved) {
           const saved = startRecovery.saved;
           const card = queuedConflictCard('Completed time · saved on GitHub', saved);
@@ -3163,14 +3219,19 @@
           box.append(card);
         }
         if (startRecovery.canConfirm) {
-          box.append(button('Confirm saved time', 'primary sync-resolution-apply', (_event, trigger) =>
-            confirmSavedQueuedStart(item, startRecovery, trigger)));
+          box.append(button(startRecovery.differs ? 'Keep saved time' : 'Confirm saved time',
+            'primary sync-resolution-apply', (_event, trigger) => confirmSavedQueuedStart(item, startRecovery, trigger)));
         } else {
           box.append(button('Recheck GitHub', 'secondary', () => {
-            stoppedOverlapDetails.delete(overlapKey);
-            syncIssuesSignature = null; renderSyncIssues();
+            recheckTimeConflict(item);
           }));
         }
+        container.append(box);
+        continue;
+      }
+      if (alreadySavedStart && timesMode) {
+        box.replaceChildren(el('p', 'GitHub could not confirm the saved completion. Your queued time is still stored locally.'),
+          button('Recheck GitHub', 'secondary', () => recheckTimeConflict(item)));
         container.append(box);
         continue;
       }
@@ -3188,8 +3249,7 @@
         } else {
           box.append(el('p', recovery.reason || 'This Start cannot be recovered automatically. Your local data is unchanged.', 'muted'),
             button('Recheck GitHub', 'secondary', () => {
-              stoppedOverlapDetails.delete(overlapKey);
-              syncIssuesSignature = null; renderSyncIssues();
+              recheckTimeConflict(item);
             }));
         }
         container.append(box);
@@ -3200,7 +3260,11 @@
         container.append(box);
         continue;
       }
-      if (changedAddTime && completion && timesMode && renderStoppedOverlap(box, item, overlapState?.data || localPair)) {
+      const overlapPreview = overlapState?.data || (localPair && { ...localPair,
+        checking: overlapState?.loading,
+        checkError: overlapState?.error || (overlapState && !overlapState.loading
+          ? 'GitHub did not confirm this overlap. Your queued time remains in this browser.' : '') });
+      if (changedAddTime && completion && timesMode && renderStoppedOverlap(box, item, overlapPreview)) {
         box.firstChild?.remove(); box.firstChild?.remove();
         container.append(box);
         continue;
@@ -3212,7 +3276,7 @@
       }
       if ((changedAddTime && completion || activeStartEdit) && overlapState?.error) {
         box.append(el('p', 'Could not verify the saved entry. Your changes remain in this browser.'),
-          button('Refresh entries', 'secondary', () => { stoppedOverlapDetails.delete(overlapKey); syncIssuesSignature = null; renderSyncIssues(); }));
+          button('Refresh entries', 'secondary', () => { recheckTimeConflict(item); }));
       }
       if (changedAddTime || blockedRemoteStart && completion) {
         if (queuedStart) box.append(el('div', `Timer: ${queuedRecordLabel({ ...queuedStart, endedAt: null })}`, 'queued-context'));
