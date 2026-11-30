@@ -19,8 +19,8 @@ Clockoli remembers your selected view. Switching between Timeline, Calendar, and
 The summary shows:
 
 - **Today:** time tracked on the current local day, even if you are viewing a different week.
-- **Total tracked:** time in the selected week.
-- **Tasks worked on:** distinct tasks in that week.
+- **Total tracked:** work time in the selected week, excluding PTO. Taken PTO appears separately below this total when nonzero.
+- **Tasks worked on:** distinct work tasks in that week, excluding PTO.
 
 Pending local changes appear in Activity before they reach GitHub. Reports uses committed GitHub data instead; see [Sync and offline work](sync.md).
 
@@ -67,7 +67,7 @@ List groups the selected week's entries by date and offers direct time editing, 
 
 ![Activity List with dated time entries and search](images/activity-list.png)
 
-Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Entries on configured time off tasks show a **PTO** badge (or **Planned PTO** until their end time) and are always non-billable in reports. Use [Time off](time-off.md) to edit or cancel planned PTO as a group. Their hours still count toward tracked-time totals.
+Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Entries on configured time off tasks show a **PTO** badge (or **Planned PTO** until their end time) and are always non-billable in reports. Use [Time off](time-off.md) to edit or cancel planned PTO as a group. Taken PTO hours are shown separately in the weekly summary.
 
 Edit an entry's Start or End directly, then select **Save time**. You can also edit its URL, title, description, and Non-billable status or select **Delete**. Some changes to adjacent entries are linked; see [Correct times inline](editing-time.md#correct-times-inline).
 

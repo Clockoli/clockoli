@@ -1074,11 +1074,12 @@
     const week = weekWindow(), now = Math.min(timelineNow(), week.end - 1);
     const items = popupTimelineItems(week.start, now).items
       .filter(item => !item.isTimeOff || item.originalEndedAt <= Date.now());
-    const summary = recentLoaded && !loadingRecent && (timesMode || (recentFresh && completeVisualWeekStart === week.start))
-      ? globalThis.ClockoliWeeklySummary?.summarize(items, week.start, week.end, now)
-      : null;
-    if (summary) summary.tasks = globalThis.ClockoliWeeklySummary?.summarize(
-      items.filter(item => !item.isTimeOff), week.start, week.end, now)?.tasks ?? summary.tasks;
+    const ready = recentLoaded && !loadingRecent && (timesMode || (recentFresh && completeVisualWeekStart === week.start));
+    const summary = ready ? globalThis.ClockoliWeeklySummary?.summarize(
+      items.filter(item => !item.isTimeOff), week.start, week.end, now) : null;
+    const pto = ready ? globalThis.ClockoliWeeklySummary?.summarize(
+      items.filter(item => item.isTimeOff), week.start, week.end, now) : null;
+    const ptoText = pto && pto.total !== '0m' ? `+ ${pto.total.replace(/h 0m$/, 'h')} PTO` : '';
     for (const section of sections) {
       const span = section.querySelector('.activity-weekly-range');
       if (span) {
@@ -1091,14 +1092,8 @@
       }
       const breakdown = section.querySelector('.activity-weekly-breakdown');
       if (breakdown) {
-        if (!summary) breakdown.textContent = '';
-        else {
-          const work = globalThis.ClockoliWeeklySummary.summarize(
-            items.filter(item => !item.isTimeOff), week.start, week.end, now);
-          const pto = globalThis.ClockoliWeeklySummary.summarize(
-            items.filter(item => item.isTimeOff), week.start, week.end, now);
-          breakdown.textContent = `Work ${work.total} · PTO ${pto.total}`;
-        }
+        breakdown.querySelector('.activity-weekly-pto-value').textContent = ptoText;
+        breakdown.hidden = !ptoText;
       }
     }
   }
@@ -3459,8 +3454,14 @@
       const value = el('strong', key === 'todayTrackedMs' ? trackedTotalText(key) : '—', 'activity-weekly-value');
       value.setAttribute(key === 'todayTrackedMs' ? 'data-tracked-total' : 'data-stat', key);
       copy.append(value, el('span', label, 'activity-weekly-name'));
-      if (key === 'total') copy.append(el('span', '', 'activity-weekly-breakdown'));
-      card.append(badge, copy); cards.append(card);
+      card.append(badge, copy);
+      if (key === 'total') {
+        const breakdown = el('div', undefined, 'activity-weekly-breakdown');
+        breakdown.hidden = true;
+        breakdown.append(icon('time-off', TIME_OFF_PATH, 12), el('span', '', 'activity-weekly-pto-value'));
+        card.append(breakdown);
+      }
+      cards.append(card);
     }
     weeklySummary.append(cards);
     return weeklySummary;
@@ -5530,9 +5531,13 @@
       @media(max-width:700px){:host(.times-surface) .times-toolbar:not(.times-visual){grid-template-columns:minmax(0,1fr) auto;gap:10px}:host(.times-surface) .times-filter{grid-column:1/-1}:host(.times-surface) .times-toolbar:not(.times-visual) .week-navigation{grid-column:1;justify-self:start;gap:8px}:host(.times-surface) .times-refresh{grid-column:2}}
       @media(max-width:700px){:host(.times-surface) .popup-timeline-section{padding-top:16px}}
       @media(max-width:460px){:host(.times-surface) .activity-weekly-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
-      .activity-weekly-breakdown{display:block;color:var(--fgColor-muted,var(--ck-fg-muted));font-size:12px;font-weight:400}
       :host(.times-surface) .times-toolbar:not(.times-visual) .week-navigation-label{display:inline-flex;align-items:center}
       :host(.times-surface) .times-toolbar:not(.times-visual) .week-navigation{grid-template-columns:auto auto auto}
+    `;
+    style.textContent += `
+      .activity-weekly-breakdown{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin-top:2px;color:var(--fgColor-muted,var(--ck-fg-muted));font-size:12px;font-weight:400;line-height:1.4;white-space:nowrap}
+      .activity-weekly-breakdown[hidden]{display:none}
+      .activity-weekly-breakdown svg{flex:none}
     `;
     if (popupMode) style.textContent += `
       :host(.popup-surface) .menu { max-height:min(720px,calc(100vh - 16px)); overflow-y:auto }
@@ -5584,6 +5589,7 @@
       :host(.popup-surface) .popup-overview-layout .activity-weekly-copy { flex-direction:column; align-items:flex-start; gap:0 }
       :host(.popup-surface) .popup-overview-layout .activity-weekly-value { font-size:16px }
       :host(.popup-surface) .popup-overview-layout .activity-weekly-name { font-size:12px }
+      :host(.popup-surface) .popup-overview-layout .activity-weekly-breakdown { justify-content:flex-start }
       :host(.popup-surface) .popup-timeline-section { padding-top:16px }
       :host(.popup-surface) .popup-timeline-section[hidden],:host(.popup-surface) .popup-list-toolbar[hidden] { display:none }
       :host(.popup-surface) .timeline-shell > .week-navigation { position:absolute; z-index:30; inset:0 0 auto; grid-template-columns:1fr 1fr; height:84px; min-height:0; margin:0; padding:0 6px; border:0; pointer-events:none }
