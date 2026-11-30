@@ -303,8 +303,6 @@ function renderYear() {
   const current = renderedToday = today();
   const todayDay = state.year === Number(current.slice(0, 4)) ? Number(current.slice(-2)) : null;
   grid.classList.toggle('has-today', todayDay !== null);
-  if (todayDay !== null) grid.style.setProperty('--today-grid-column', String(todayDay + 1));
-  else grid.style.removeProperty('--today-grid-column');
   const dayGroups = selectedDayDetails();
   state.dayDetails = dayGroups;
   const header = make('div', 'time-off-year-row time-off-year-days');
@@ -345,7 +343,6 @@ function renderYear() {
       const grade = count === 0 ? 0 : count === 1 ? 1 : count < 4 ? 2 : count < 7 ? 4 : 7;
       const classes = ['time-off-year-day', 'away-' + grade];
       if (date < current) classes.push('past');
-      if (day === todayDay) classes.push('today-column');
       if (date === current) classes.push('today');
       if (group?.own) classes.push('mine');
       if (date === state.selectedDate) classes.push('selected');
