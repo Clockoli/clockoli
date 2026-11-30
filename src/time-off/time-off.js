@@ -13,6 +13,7 @@ const state = { entries: [], repositories: [], currentUsers: {}, groups: [], tea
 const form = $('time-off-form');
 const selectedDates = new Set();
 let selectionAnchor = null, pinDayUntilLeave = false;
+let renderedToday = '';
 const send = request => new Promise((resolve, reject) => chrome.runtime.sendMessage(request, response => {
   if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
   if (!response?.ok) return reject(new Error(response?.error?.message || 'Clockoli request failed.'));
@@ -299,6 +300,11 @@ function renderYear() {
   $('current-year-label').textContent = String(state.year);
   const grid = $('year-grid');
   grid.replaceChildren();
+  const current = renderedToday = today();
+  const todayDay = state.year === Number(current.slice(0, 4)) ? Number(current.slice(-2)) : null;
+  grid.classList.toggle('has-today', todayDay !== null);
+  if (todayDay !== null) grid.style.setProperty('--today-grid-column', String(todayDay + 1));
+  else grid.style.removeProperty('--today-grid-column');
   const dayGroups = selectedDayDetails();
   state.dayDetails = dayGroups;
   const header = make('div', 'time-off-year-row time-off-year-days');
@@ -309,7 +315,15 @@ function renderYear() {
   header.append(monthHeading);
   for (let day = 1; day <= 31; day++) {
     const cell = make('span', 'time-off-year-day-heading', String(day));
-    cell.setAttribute('role', 'columnheader'); header.append(cell);
+    cell.setAttribute('role', 'columnheader');
+    if (day === todayDay) {
+      cell.classList.add('today-heading');
+      cell.setAttribute('aria-label', String(day) + ', today');
+      const badge = make('span', 'time-off-today-badge', 'Today');
+      badge.setAttribute('aria-hidden', 'true');
+      cell.append(badge);
+    }
+    header.append(cell);
   }
   grid.append(header);
   const year = String(state.year).padStart(4, '0');
@@ -330,7 +344,9 @@ function renderYear() {
       const group = dayGroups.get(date), count = group?.count ?? 0;
       const grade = count === 0 ? 0 : count === 1 ? 1 : count < 4 ? 2 : count < 7 ? 4 : 7;
       const classes = ['time-off-year-day', 'away-' + grade];
-      if (date < today()) classes.push('past');
+      if (date < current) classes.push('past');
+      if (day === todayDay) classes.push('today-column');
+      if (date === current) classes.push('today');
       if (group?.own) classes.push('mine');
       if (date === state.selectedDate) classes.push('selected');
       if (selectedDates.has(date)) classes.push('pick');
@@ -341,7 +357,8 @@ function renderYear() {
       cell.type = 'button'; cell.dataset.date = date;
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-pressed', String(selectedDates.has(date)));
-      cell.setAttribute('aria-label', dateLabel(date) + ': ' + count
+      if (date === current) cell.setAttribute('aria-current', 'date');
+      cell.setAttribute('aria-label', dateLabel(date) + (date === current ? ', today' : '') + ': ' + count
         + (count === 1 ? ' person away' : ' people away')
         + (group?.own ? ', my time off' : '')
         + (selectedDates.has(date) ? ', selected for a time off action' : ''));
@@ -790,6 +807,14 @@ $('keep-time-off').addEventListener('click', () => {
 });
 $('time-off-cancel-dialog').addEventListener('close', updateAddButton);
 $('confirm-cancel-time-off').addEventListener('click', confirmCancel);
+// A long-open tab must move the Today marker at local midnight without
+// changing the user's selections or refreshing GitHub history.
+function refreshTodayMarker() {
+  if (document.visibilityState === 'hidden' || renderedToday === today()) return;
+  renderMy(); renderYear(); renderInspector();
+}
+document.addEventListener('visibilitychange', refreshTodayMarker);
+setInterval(refreshTodayMarker, 60_000);
 state.selectedDate = today();
 renderYear(); renderInspector();
 void loadMine();
