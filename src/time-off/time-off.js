@@ -302,7 +302,6 @@ function renderYear() {
   grid.replaceChildren();
   const current = renderedToday = today();
   const todayDay = state.year === Number(current.slice(0, 4)) ? Number(current.slice(-2)) : null;
-  grid.classList.toggle('has-today', todayDay !== null);
   const dayGroups = selectedDayDetails();
   state.dayDetails = dayGroups;
   const header = make('div', 'time-off-year-row time-off-year-days');
@@ -317,9 +316,6 @@ function renderYear() {
     if (day === todayDay) {
       cell.classList.add('today-heading');
       cell.setAttribute('aria-label', String(day) + ', today');
-      const badge = make('span', 'time-off-today-badge', 'Today');
-      badge.setAttribute('aria-hidden', 'true');
-      cell.append(badge);
     }
     header.append(cell);
   }
