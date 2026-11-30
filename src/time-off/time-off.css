@@ -80,17 +80,17 @@ html,body{min-width:320px;min-height:100%;margin:0;background:var(--bgColor-defa
 .time-off-year-day{box-sizing:border-box;display:flex;align-items:center;justify-content:center;min-width:0;min-height:24px;padding:0;border:1px solid transparent;border-radius:5px;background:var(--pto-zero);color:var(--pto-ink);font:600 12px/16px var(--fontStack-sansSerif,system-ui,sans-serif);cursor:pointer}
 .time-off-year-day:hover{border-color:#7950db;filter:brightness(.97)}
 .time-off-year-day:focus-visible{outline:2px solid var(--fgColor-accent,#0969da);outline-offset:1px}
-.time-off-year-day.away-1,.legend-swatch.away-1{background:var(--pto-quiet);color:var(--pto-ink-low)}
-.time-off-year-day.away-2,.legend-swatch.away-2{background:var(--pto-mid);color:var(--pto-ink-mid)}
-.time-off-year-day.away-4,.legend-swatch.away-4{background:var(--pto-high);color:var(--pto-ink-high)}
-.time-off-year-day.away-7,.legend-swatch.away-7{background:var(--pto-peak);color:var(--pto-ink-high)}
+.time-off-year-day.away-1{background:var(--pto-quiet);color:var(--pto-ink-low)}
+.time-off-year-day.away-2{background:var(--pto-mid);color:var(--pto-ink-mid)}
+.time-off-year-day.away-4{background:var(--pto-high);color:var(--pto-ink-high)}
+.time-off-year-day.away-7{background:var(--pto-peak);color:var(--pto-ink-high)}
 .time-off-year-day.past:not(.pick){opacity:.34;filter:grayscale(1);background-image:repeating-linear-gradient(135deg,transparent 0 5px,rgba(120,120,120,.18) 5px 6px)}
 .time-off-year-day.past.selected:not(.pick){opacity:.58;filter:grayscale(.8)}
 .time-off-year-day.past.mine:not(.pick){opacity:.82;filter:none;background-image:repeating-linear-gradient(135deg,transparent 0 5px,rgba(120,120,120,.12) 5px 6px)}
 .time-off-year-day.past.mine.selected:not(.pick){opacity:.9}
-.time-off-year-day.mine,.legend-swatch.mine{box-shadow:inset 0 0 0 2px #ffca28}
+.time-off-year-day.mine{box-shadow:inset 0 0 0 2px #ffca28}
 .time-off-year-day.selected{border:2px solid #6639d7}
-.time-off-year-day.pick,.legend-swatch.pick{outline:2px solid #218bff;outline-offset:-2px}
+.time-off-year-day.pick{outline:2px solid #218bff;outline-offset:-2px}
 /* Today is one cell, not an absence grade or a selected date. Its avatar
    or count remains visible; the existing own-time-off and selection rings
    stay intact. Keep the fill and border inside the cell's own bounds. */
@@ -99,12 +99,6 @@ html,body{min-width:320px;min-height:100%;margin:0;background:var(--bgColor-defa
 .time-off-year-day.today .time-off-avatar{box-shadow:0 0 0 1px var(--today-fg)}
 
 .time-off-year-outside{min-width:0;min-height:24px}
-.time-off-year-legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--borderColor-muted,#d8dee4);font-size:12px;color:var(--fgColor-muted,#59636e)}
-.time-off-year-legend span{display:inline-flex;align-items:center;gap:5px}
-.legend-swatch{display:inline-block;box-sizing:border-box;width:18px;height:18px;border:1px solid #d1d9e0;border-radius:5px;background:var(--pto-zero)}
-.legend-swatch.past{background:#d6cbec;opacity:.55}
-.legend-swatch.mine{background:var(--pto-preview);border:0}
- .legend-swatch.pick{background:var(--pto-preview)}
 .time-off-inspector{display:grid;gap:12px;position:sticky;top:16px;max-height:calc(100vh - 30px);overflow-y:auto;padding-right:2px}
 .time-off-inspector-panel{padding:16px}
 .time-off-muted{font-size:12px;color:var(--fgColor-muted,#59636e)}
