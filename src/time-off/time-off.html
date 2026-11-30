@@ -25,11 +25,8 @@
   </nav></div>
   <main class="time-off-page">
     <header class="time-off-header">
-      <div><h1>Time off</h1><p>Hover over a day to see who's away. Click days to select them for new time off.</p></div>
-    </header>
-    <p id="time-off-status" role="status" aria-live="polite"></p>
-    <p id="time-off-error" role="alert" hidden></p>
-    <div class="time-off-toolbar">
+      <h1>Time off</h1>
+      <div class="time-off-toolbar">
       <div class="time-off-year-navigation">
         <button id="previous-year" type="button" class="time-off-secondary" aria-label="Previous year">‹</button>
         <strong id="current-year-label"></strong>
@@ -40,9 +37,12 @@
         <label id="time-off-repository-filter-field" for="time-off-repository-filter">Time repository
           <select id="time-off-repository-filter"><option value="">All repositories</option></select>
         </label>
-        <button id="refresh-time-off" type="button" class="time-off-secondary">Refresh</button>
+        <button id="refresh-time-off" type="button" class="time-off-secondary time-off-refresh" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1.705 8.005a.75.75 0 0 1 .834.656 5.5 5.5 0 0 0 9.592 2.97l-1.204-1.204a.25.25 0 0 1 .177-.427h3.646a.25.25 0 0 1 .25.25v3.646a.25.25 0 0 1-.427.177l-1.38-1.38A7.002 7.002 0 0 1 1.05 8.84a.75.75 0 0 1 .655-.835ZM8 2.5a5.487 5.487 0 0 0-4.131 1.869l1.204 1.204a.25.25 0 0 1-.177.427H1.25A.25.25 0 0 1 1 5.75V2.104a.25.25 0 0 1 .427-.177l1.38 1.38A7.002 7.002 0 0 1 14.95 7.16a.75.75 0 0 1-1.49.178A5.5 5.5 0 0 0 8 2.5Z"/></svg></button>
       </div>
-    </div>
+      </div>
+    </header>
+    <p id="time-off-status" role="status" aria-live="polite"></p>
+    <p id="time-off-error" role="alert" hidden></p>
     <div class="time-off-layout">
       <section class="time-off-year-panel" aria-label="Annual team calendar">
         <p id="team-time-off-status" role="status" aria-live="polite"></p>
@@ -61,7 +61,7 @@
               role="listbox" aria-label="GitHub users" hidden></div>
           </div>
           <div class="time-off-year-stats" aria-live="polite" aria-atomic="true">
-            <span id="time-off-stats-subject" class="time-off-stats-subject">My time off</span>
+            <button id="time-off-stats-subject" type="button" class="time-off-stats-subject" aria-pressed="false" title="Show only my time off">My time off</button>
             <span class="time-off-stat">Taken: <strong id="time-off-taken-days">—</strong> <span id="time-off-taken-unit">days</span></span>
             <span class="time-off-stat">Planned: <strong id="time-off-planned-days">—</strong> <span id="time-off-planned-unit">days</span></span>
           </div>
@@ -70,6 +70,10 @@
           <div id="year-grid" class="time-off-year-grid" role="grid" aria-label="Team time off by month and day"></div>
         </div>
         <div class="time-off-year-actions">
+          <div id="year-selection-summary" aria-live="polite" hidden>
+            <strong id="year-selection-count"></strong>
+            <span id="year-selection-dates"></span>
+          </div>
           <button id="delete-selected-time-off" type="button" class="time-off-danger" hidden>Delete time off</button>
           <span id="add-time-off-help" class="time-off-add-help" title="Select one or more days in the calendar to add time off.">
             <button id="new-time-off" type="button" class="time-off-primary" disabled>Add time off</button>
@@ -78,8 +82,10 @@
       </section>
       <aside class="time-off-inspector" aria-label="Time off day details">
         <section id="day-inspector" class="time-off-inspector-panel">
-          <h2 id="selected-day-label"></h2>
-          <p id="selected-day-summary" class="time-off-muted"></p>
+          <div class="time-off-inspector-heading">
+            <h2 id="selected-day-label"></h2>
+            <p id="selected-day-summary" class="time-off-muted"></p>
+          </div>
           <div id="selected-day-people" class="time-off-people-list"></div>
         </section>
         <section id="my-time-off-summary" class="time-off-inspector-panel">

@@ -9,11 +9,12 @@ const state = { entries: [], repositories: [], currentUsers: {}, groups: [], tea
   teamLoading: false, teamIncomplete: true, teamYears: new Map(),
   formBusy: false, cancelEntry: null, cancelEntries: null, deletionBusy: false,
   myTimeOffDates: new Set(), myEntriesByKey: new Map(),
-  selectedUser: '', userCandidates: [], suggestionIndex: -1 };
+  selectedUser: '', myOnly: false, userCandidates: [], suggestionIndex: -1 };
 const form = $('time-off-form');
 const selectedDates = new Set();
 let selectionAnchor = null, pinDayUntilLeave = false;
-let renderedToday = '';
+let renderedToday = '', inspectorAnchor = '', inspectorReturnTimer = null, inspectorAnchorExplicit = false;
+let previewGroupKey = null, previewDates = new Set();
 const send = request => new Promise((resolve, reject) => chrome.runtime.sendMessage(request, response => {
   if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
   if (!response?.ok) return reject(new Error(response?.error?.message || 'Clockoli request failed.'));
@@ -56,7 +57,32 @@ const taskName = url => {
   try { return decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).slice(-2).join('/')) || url; }
   catch { return url; }
 };
-const labelForRange = (start, end) => start === end ? dateLabel(start) : dateLabel(start) + ' – ' + dateLabel(end);
+const dayLabel = date => dateAt(date).toLocaleDateString('en-US', {
+  weekday: 'long', month: 'short', day: 'numeric',
+  ...(date.slice(0, 4) !== today().slice(0, 4) ? { year: 'numeric' } : {}), timeZone: 'UTC',
+});
+function compactDateRanges(dates, { alwaysYear = false } = {}) {
+  const ordered = [...new Set(dates)].sort(), ranges = [];
+  const currentYear = today().slice(0, 4);
+  for (const date of ordered) {
+    const last = ranges.at(-1);
+    if (last && addDays(last.end, 1) === date) last.end = date;
+    else ranges.push({ start: date, end: date });
+  }
+  const short = (date, year) => dateAt(date).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC',
+  });
+  return ranges.map(({ start, end }) => {
+    const sameYear = start.slice(0, 4) === end.slice(0, 4);
+    const year = alwaysYear || !sameYear || start.slice(0, 4) !== currentYear;
+    if (start === end) return short(start, year);
+    if (!sameYear) return short(start, true) + ' – ' + short(end, true);
+    if (start.slice(0, 7) === end.slice(0, 7)) {
+      return short(start, false) + '–' + Number(end.slice(-2)) + (year ? ', ' + end.slice(0, 4) : '');
+    }
+    return short(start, false) + ' – ' + short(end, year);
+  }).join(', ');
+}
 
 function selectedMyEntries() {
   const repository = $('time-off-repository-filter').value;
@@ -83,6 +109,10 @@ function updateAddButton() {
       : !count ? 'All selected days already have your time off. Select an available day to add time off.'
         : 'Add time off for ' + count + (count === 1 ? ' available day.' : ' available days.')
           + (count < selectedDates.size ? ' Days with your existing time off are excluded.' : '');
+  const summary = $('year-selection-summary');
+  summary.hidden = selectedDates.size === 0;
+  $('year-selection-count').textContent = selectedDates.size + (selectedDates.size === 1 ? ' day selected' : ' days selected');
+  $('year-selection-dates').textContent = compactDateRanges(selectedDates);
   const own = selectedMyEntries();
   const deleteDays = new Set(own.map(entry => entry.entryDate)).size;
   const remove = $('delete-selected-time-off');
@@ -107,18 +137,42 @@ function currentGroups() {
   const selected = $('time-off-repository-filter').value;
   return state.groups.filter(group => !selected || group.destinationId === selected);
 }
+function updatePlanPreview() {
+  for (const cell of $('year-grid').querySelectorAll('button[data-date]')) {
+    cell.classList.toggle('plan-preview', previewDates.has(cell.dataset.date));
+  }
+  for (const card of $('upcoming-time-off').querySelectorAll('.time-off-card')) {
+    card.setAttribute('aria-pressed', String(card.dataset.groupKey === previewGroupKey));
+  }
+}
+function clearPlanPreview() {
+  if (previewGroupKey === null) return;
+  previewGroupKey = null;
+  previewDates = new Set();
+  updatePlanPreview();
+}
 function cardFor(group) {
-  const card = make('article', 'time-off-card');
+  const card = make('button', 'time-off-card');
+  card.type = 'button';
   card.dataset.groupKey = group.key;
   const upcoming = group.planned;
-  const date = make('button', 'time-off-card-date',
-    labelForRange(upcoming[0].entryDate, upcoming.at(-1).entryDate));
-  date.type = 'button';
-  date.addEventListener('click', () => selectDay(upcoming[0].entryDate));
-  card.append(date, make('span', 'time-off-card-meta',
-    upcoming.length + (upcoming.length === 1 ? ' day · ' : ' days · ')
-    + duration(sum(upcoming)) + (group.entries.some(entry => entry._pending)
-      ? ' · Sync pending' : '')));
+  const dates = [...new Set(upcoming.map(entry => entry.entryDate))].sort();
+  card.setAttribute('aria-pressed', String(previewGroupKey === group.key));
+  card.title = 'Show these dates in the calendar';
+  card.append(make('strong', 'time-off-card-date', compactDateRanges(dates)),
+    make('span', 'time-off-card-meta',
+      dates.length + (dates.length === 1 ? ' day · ' : ' days · ')
+      + duration(sum(upcoming)) + (group.entries.some(entry => entry._pending) ? ' · Sync pending' : '')));
+  card.addEventListener('click', () => {
+    if (previewGroupKey === group.key) { clearPlanPreview(); return; }
+    previewGroupKey = group.key;
+    previewDates = new Set(dates);
+    pinDayUntilLeave = false;
+    // Stay in the displayed year if it contains any dates from this plan.
+    const first = dates.find(date => Number(date.slice(0, 4)) === state.year) ?? dates[0];
+    inspectExplicitDay(first);
+    updatePlanPreview();
+  });
   return card;
 }
 function deleteIconAction(title, action) {
@@ -148,6 +202,11 @@ function renderMy() {
   host.replaceChildren();
   const groups = currentGroups().filter(group => group.planned.length)
     .sort((a, b) => a.planned[0].entryDate.localeCompare(b.planned[0].entryDate));
+  if (previewGroupKey !== null) {
+    const preview = groups.find(group => group.key === previewGroupKey);
+    if (preview) previewDates = new Set(preview.planned.map(entry => entry.entryDate));
+    else clearPlanPreview();
+  }
   if (!groups.length) host.append(make('p', 'time-off-empty', 'No upcoming time off.'));
   for (const group of groups) host.append(cardFor(group));
 }
@@ -174,9 +233,9 @@ function selectedDayDetails() {
   updateYearStats(records);
   if (!$('time-off-user-suggestions').hidden) renderUserSuggestions();
   const selected = state.selectedUser.toLowerCase();
-  return annualTimeOffDays(selected
-    ? records.filter(entry => entry.user?.toLowerCase() === selected)
-    : records, state.year, state.currentUsers);
+  return annualTimeOffDays(state.myOnly ? records.filter(isOwnEntry)
+    : selected ? records.filter(entry => entry.user?.toLowerCase() === selected)
+      : records, state.year, state.currentUsers);
 }
 function updateYearStats(records) {
   const available = state.selectedUser
@@ -185,8 +244,10 @@ function updateYearStats(records) {
   const stats = available
     ? yearlyTimeOffTotals(records, state.year, state.selectedUser, state.currentUsers)
     : null;
-  $('time-off-stats-subject').textContent = state.selectedUser
-    ? '@' + state.selectedUser : 'My time off';
+  const subject = $('time-off-stats-subject');
+  subject.textContent = state.selectedUser ? '@' + state.selectedUser : 'My time off';
+  subject.setAttribute('aria-pressed', String(state.myOnly));
+  subject.title = state.myOnly ? 'Show everyone' : 'Show only my time off';
   $('time-off-taken-days').textContent = stats ? String(stats.taken) : '—';
   $('time-off-planned-days').textContent = stats ? String(stats.planned) : '—';
   $('time-off-taken-unit').textContent = stats?.taken === 1 ? 'day' : 'days';
@@ -236,6 +297,7 @@ function renderUserSuggestions() {
   input.setAttribute('aria-expanded', 'true');
 }
 function selectUser(login) {
+  state.myOnly = false;
   state.selectedUser = login;
   $('time-off-user-search').value = login;
   closeUserSuggestions();
@@ -244,7 +306,8 @@ function selectUser(login) {
   renderInspector();
 }
 function clearUserFilter() {
-  const hadFilter = Boolean(state.selectedUser);
+  const hadFilter = Boolean(state.selectedUser || state.myOnly);
+  state.myOnly = false;
   state.selectedUser = '';
   $('time-off-user-search').value = '';
   closeUserSuggestions();
@@ -254,13 +317,24 @@ function clearUserFilter() {
 function handleUserSearch() {
   const input = $('time-off-user-search');
   const value = input.value.trim().replace(/^@/, '').toLowerCase();
-  if (state.selectedUser && value !== state.selectedUser.toLowerCase()) {
+  if (state.myOnly || (state.selectedUser && value !== state.selectedUser.toLowerCase())) {
+    state.myOnly = false;
     state.selectedUser = '';
     renderYear();
     renderInspector();
   }
   syncUserClearButton();
   renderUserSuggestions();
+}
+function toggleMyTimeOff() {
+  if (state.myOnly) { clearUserFilter(); return; }
+  state.myOnly = true;
+  state.selectedUser = '';
+  $('time-off-user-search').value = '';
+  closeUserSuggestions();
+  syncUserClearButton();
+  renderYear();
+  renderInspector();
 }
 function handleUserSearchKeydown(event) {
   const input = $('time-off-user-search'), host = $('time-off-user-suggestions');
@@ -339,6 +413,8 @@ function renderYear() {
       const grade = count === 0 ? 0 : count === 1 ? 1 : count < 4 ? 2 : count < 7 ? 4 : 7;
       const classes = ['time-off-year-day', 'away-' + grade];
       if (date < current) classes.push('past');
+      if (weekend(date)) classes.push('weekend');
+      if (previewDates.has(date)) classes.push('plan-preview');
       if (date === current) classes.push('today');
       if (group?.own) classes.push('mine');
       if (date === state.selectedDate) classes.push('selected');
@@ -351,7 +427,8 @@ function renderYear() {
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-pressed', String(selectedDates.has(date)));
       if (date === current) cell.setAttribute('aria-current', 'date');
-      cell.setAttribute('aria-label', dateLabel(date) + (date === current ? ', today' : '') + ': ' + count
+      cell.setAttribute('aria-label', dateLabel(date) + (date === current ? ', today' : '')
+        + (weekend(date) ? ', weekend' : '') + ': ' + count
         + (count === 1 ? ' person away' : ' people away')
         + (group?.own ? ', my time off' : '')
         + (selectedDates.has(date) ? ', selected for a time off action' : ''));
@@ -364,7 +441,8 @@ function renderYear() {
       cell.addEventListener('click', event => {
         event.preventDefault();
         pinDayUntilLeave = true;
-        selectDay(date);
+        clearPlanPreview();
+        inspectExplicitDay(date);
         toggleDateSelection(date, event.shiftKey);
       });
       row.append(cell);
@@ -375,13 +453,14 @@ function renderYear() {
 }
 function renderInspector() {
   const date = state.selectedDate, group = state.dayDetails?.get(date);
-  $('selected-day-label').textContent = dateLabel(date);
+  $('selected-day-label').textContent = dayLabel(date);
   $('selected-day-summary').textContent = state.teamLoading
     ? 'Loading team availability…'
     : !group?.count ? (state.teamIncomplete
       ? 'No known absences (team data is incomplete).'
-      : state.selectedUser ? 'No time off for @' + state.selectedUser + ' on this day.'
-        : 'Nobody is away on this day.')
+      : state.myOnly ? 'No time off for you on this day.'
+        : state.selectedUser ? 'No time off for @' + state.selectedUser + ' on this day.'
+          : 'Nobody is away on this day.')
       : group.count + (group.count === 1 ? ' person away' : ' people away');
   const host = $('selected-day-people');
   host.replaceChildren();
@@ -427,12 +506,36 @@ function selectDay(date) {
   highlightSelectedDay(previous);
   renderInspector();
 }
+function inspectExplicitDay(date) {
+  inspectorAnchorExplicit = true;
+  inspectorAnchor = date;
+  selectDay(date);
+}
+function cancelInspectorReturn() {
+  clearTimeout(inspectorReturnTimer);
+  inspectorReturnTimer = null;
+}
+function returnToInspectedDay() {
+  cancelInspectorReturn();
+  pinDayUntilLeave = false;
+  if (inspectorAnchor && Number(inspectorAnchor.slice(0, 4)) === state.year) selectDay(inspectorAnchor);
+}
+function scheduleInspectorReturn() {
+  cancelInspectorReturn();
+  pinDayUntilLeave = false;
+  // Give the pointer time to cross the gap into the details panel. Its
+  // delete controls must remain usable for a day that was only hovered.
+  inspectorReturnTimer = setTimeout(returnToInspectedDay, 250);
+}
 function changeYear(year) {
   if (!Number.isInteger(year) || year < 1 || year > 9999) return;
   const previousYear = state.year, previousDate = state.selectedDate, current = today();
   state.year = year;
   pinDayUntilLeave = false;
-  state.selectedDate = year === Number(current.slice(0, 4))
+  cancelInspectorReturn();
+  clearPlanPreview();
+  inspectorAnchorExplicit = false;
+  state.selectedDate = inspectorAnchor = year === Number(current.slice(0, 4))
     ? current : String(year).padStart(4, '0') + '-01-01';
   if (year === previousYear) {
     highlightSelectedDay(previousDate); renderInspector(); return;
@@ -457,6 +560,8 @@ async function loadMine({ quiet = false, refresh = false } = {}) {
       state.teamYears.clear(); state.teamRequestIds.clear(); state.teamEntries = []; state.loadedTeamYear = null;
       state.teamIncomplete = true;
       state.selectedUser = '';
+      state.myOnly = false;
+      clearPlanPreview();
       $('time-off-user-search').value = '';
       closeUserSuggestions();
       syncUserClearButton();
@@ -597,7 +702,7 @@ function openForm() {
   $('edit-hours').value = '8';
   $('edit-description').value = '';
   $('chosen-time-off-dates').textContent = dates.length + (dates.length === 1 ? ' day · ' : ' days · ')
-    + labelForRange(dates[0], dates.at(-1));
+    + compactDateRanges(dates, { alwaysYear: true });
   setFormError('');
   $('time-off-dialog').showModal();
   updateAddButton();
@@ -776,7 +881,25 @@ $('time-off-user-filter').addEventListener('focusout', () => queueMicrotask(() =
 document.addEventListener('pointerdown', event => {
   if (!$('time-off-user-filter').contains(event.target)) closeUserSuggestions();
 });
-$('year-grid').addEventListener('mouseleave', () => { pinDayUntilLeave = false; });
+$('time-off-stats-subject').addEventListener('click', toggleMyTimeOff);
+$('year-grid').addEventListener('mouseenter', cancelInspectorReturn);
+$('year-grid').addEventListener('mouseleave', scheduleInspectorReturn);
+$('day-inspector').addEventListener('mouseenter', cancelInspectorReturn);
+$('day-inspector').addEventListener('mouseleave', scheduleInspectorReturn);
+for (const host of [$('year-grid'), $('day-inspector')]) {
+  host.addEventListener('focusin', cancelInspectorReturn);
+  host.addEventListener('focusout', event => {
+    if (!$('year-grid').contains(event.relatedTarget) && !$('day-inspector').contains(event.relatedTarget)) scheduleInspectorReturn();
+  });
+}
+document.addEventListener('pointerdown', event => {
+  if (!$('year-grid').contains(event.target) && !$('day-inspector').contains(event.target)
+      && !$('time-off-dialog').open && !$('time-off-cancel-dialog').open) returnToInspectedDay();
+  if (!$('year-grid').contains(event.target) && !$('upcoming-time-off').contains(event.target)) clearPlanPreview();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') clearPlanPreview();
+});
 $('new-time-off').addEventListener('click', openForm);
 $('delete-selected-time-off').addEventListener('click', openDeleteSelected);
 $('refresh-time-off').addEventListener('click', () => {
@@ -804,11 +927,15 @@ $('confirm-cancel-time-off').addEventListener('click', confirmCancel);
 // changing the user's selections or refreshing GitHub history.
 function refreshTodayMarker() {
   if (document.visibilityState === 'hidden' || renderedToday === today()) return;
+  if (!inspectorAnchorExplicit && inspectorAnchor === renderedToday && state.year === Number(today().slice(0, 4))) {
+    inspectorAnchor = today();
+    if (state.selectedDate === renderedToday) state.selectedDate = inspectorAnchor;
+  }
   renderMy(); renderYear(); renderInspector();
 }
 document.addEventListener('visibilitychange', refreshTodayMarker);
 setInterval(refreshTodayMarker, 60_000);
-state.selectedDate = today();
+state.selectedDate = inspectorAnchor = today();
 renderYear(); renderInspector();
 void loadMine();
 void loadTeam();
