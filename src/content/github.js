@@ -143,6 +143,7 @@
   let suppressCalendarNavigate = false;
   let activeInlineKey = null;
   let timesFilter = '';
+  let plannedPtoListWeek = null, plannedPtoListOpen = false;
   let panelListFilter = '';
   const ACTIVITY_SEARCH_PAGE_SIZE = 20;
   let activitySearchPage = 0;
@@ -2639,6 +2640,10 @@
     return true;
   }
 
+  function isPlannedPto(entry, now = Date.now()) {
+    return entry.isTimeOff === true && Date.parse(entry.endedAt) > now;
+  }
+
   function recentRecord(entry, overlaps) {
     const key = entryKey(entry), overlapping = overlaps.has(key), draft = inlineDrafts.get(key);
     const nonBillable = (entry.billable ?? (entry.metadata?.billable !== false)) === false;
@@ -2687,7 +2692,7 @@
       if (!inline.save.hidden) actions.classList.add('dirty');
       const time = el('span', recentTimeText(entry), 'entry-time-range entry-time-display');
       timeRow.append(time, inline.node, inline.duration, actions);
-      if (entry.isTimeOff) actions.before(el('span', entry.isPlannedTimeOff ? 'Planned PTO' : 'PTO', 'entry-non-billable-badge'));
+      if (entry.isTimeOff) actions.before(el('span', isPlannedPto(entry) ? 'Planned PTO' : 'PTO', 'entry-non-billable-badge'));
       else if (nonBillable) actions.before(el('span', 'Non-billable', 'entry-non-billable-badge'));
       timeRow.append(inline.unsaved);
       if (draft?.metadataActive) {
@@ -2761,8 +2766,13 @@
     return refresh;
   }
 
-  function renderRecent(container, sourceEntries = recent, emptyState = null, allowCached = false, hideHeader = false) {
+  function renderRecent(container, sourceEntries = recent, emptyState = null, allowCached = false, hideHeader = false, collapsePlanned = false) {
     inlineEditors.clear();
+    const week = collapsePlanned ? timesRange().startDate : null;
+    if (collapsePlanned && plannedPtoListWeek !== week) {
+      plannedPtoListWeek = week;
+      plannedPtoListOpen = false;
+    }
     if (!timesMode && !hideHeader) {
       const header = el('div', undefined, 'section-head');
       header.append(el('strong', popupMode ? 'Tracked time' : 'Recent entries'), recentRefreshButton());
@@ -2773,13 +2783,36 @@
     if (!sourceEntries.length) { if (!emptyState) container.append(el('div', 'No entries in the configured display window.', 'muted')); return; }
     const entries = [...sourceEntries].sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
     const overlaps = overlappingEntries(entries.map(entryWithInlineDraft));
-    const groups = new Map();
-    for (const entry of entries) {
-      const date = entry.entryDate || timestampParts(entry.startedAt, entry.timezone).date;
-      if (!groups.has(date)) groups.set(date, []);
-      groups.get(date).push(entry);
+    const appendGroups = (target, records) => {
+      const groups = new Map();
+      for (const entry of records) {
+        const date = entry.entryDate || timestampParts(entry.startedAt, entry.timezone).date;
+        if (!groups.has(date)) groups.set(date, []);
+        groups.get(date).push(entry);
+      }
+      for (const [, group] of [...groups].sort(([left], [right]) => right.localeCompare(left))) target.append(recentGroup(group, overlaps));
+    };
+    if (!collapsePlanned) { appendGroups(container, entries); return; }
+    const now = Date.now(), planned = [], history = [];
+    for (const entry of entries) (isPlannedPto(entry, now) ? planned : history).push(entry);
+    if (planned.length) {
+      const details = el('details', undefined, 'planned-pto-list');
+      details.open = plannedPtoListOpen;
+      const days = new Set(planned.map(activityRecordDate)).size;
+      const total = formatDuration(planned.reduce((sum, entry) => sum + entry.durationSeconds, 0)).replace(/h 0m$/, 'h');
+      const summary = el('summary');
+      summary.append(icon('chevron-right', CHEVRON_RIGHT_PATH, 12),
+        el('strong', `Planned PTO · ${days} ${days === 1 ? 'day' : 'days'}`),
+        el('span', total, 'entry-day-total'));
+      const body = el('div', undefined, 'planned-pto-list-body');
+      appendGroups(body, planned);
+      details.append(summary, body);
+      details.addEventListener('toggle', () => {
+        if (details.isConnected && plannedPtoListWeek === week) plannedPtoListOpen = details.open;
+      });
+      container.append(details);
     }
-    for (const [, group] of [...groups].sort(([left], [right]) => right.localeCompare(left))) container.append(recentGroup(group, overlaps));
+    appendGroups(container, history);
   }
 
   function queuedDateLabel(value) {
@@ -3517,7 +3550,8 @@
         const visible = new Set(visibleMatches.map(entryKey));
         for (const entry of drafts) if (!visible.has(entryKey(entry))) visibleMatches.push(entry);
       }
-      renderRecent(result, visibleMatches, empty, false, popupMode);
+      // Search results should never conceal matching entries inside a disclosure.
+      renderRecent(result, visibleMatches, empty, false, popupMode, !query);
       if (query && activitySearchEntries && pageCount > 1) {
         const pagination = el('nav', undefined, 'times-search-pagination');
         pagination.setAttribute('aria-label', 'Search results pages');
@@ -5616,6 +5650,15 @@
       :host(.popup-surface) .times-search-pagination { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin:16px 0; font-size:12px }
     `;
     if (timesMode || popupMode) style.textContent += `
+      .activity-list .planned-pto-list { margin:0 0 12px; border:1px solid var(--borderColor-muted,var(--ck-border-muted)); border-radius:6px; background:var(--bgColor-muted,var(--ck-bg-muted)) }
+      .planned-pto-list > summary { display:flex; align-items:center; gap:8px; padding:8px 12px; cursor:pointer; list-style:none; border-radius:5px; font-size:13px }
+      .planned-pto-list > summary::-webkit-details-marker { display:none }
+      .planned-pto-list > summary > svg { flex:none; color:var(--fgColor-muted,var(--ck-fg-muted)) }
+      .planned-pto-list[open] > summary > svg { transform:rotate(90deg) }
+      .planned-pto-list > summary > strong { flex:1; min-width:0; font-weight:600 }
+      .planned-pto-list > summary:focus-visible { outline:2px solid var(--focus-outlineColor,var(--ck-accent)); outline-offset:-2px }
+      .planned-pto-list-body { padding:8px; border-top:1px solid var(--borderColor-muted,var(--ck-border-muted)) }
+      .activity-list .planned-pto-list-body > .entry:last-child { margin-bottom:0 }
       /* Unbilled time stays in tracked totals; distinguish it in the List without hiding details. */
       :host(.times-surface) .activity-list .entry-record.entry-non-billable:not(.entry-overlap),
       :host(.popup-surface) .activity-list .entry-record.entry-non-billable:not(.entry-overlap) { background:color-mix(in srgb,var(--data-orange-color-emphasis,#eb670f) 7%,var(--bgColor-muted,var(--ck-bg-muted))); box-shadow:inset 4px 0 0 color-mix(in srgb,var(--data-orange-color-emphasis,#eb670f) 45%,var(--borderColor-muted,var(--ck-border-muted))) }

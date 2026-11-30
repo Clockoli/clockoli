@@ -63,7 +63,7 @@ If an edit is rejected, the original entry remains unchanged and Activity explai
 
 ## List
 
-List groups the selected week's entries by date and offers direct time editing, task links, descriptions, and start/stop actions.
+List groups the selected week's entries by date and offers direct time editing, task links, descriptions, and start/stop actions. Planned PTO is grouped in a collapsed section above the ordinary history, with the number of days and total planned hours. Expand it to inspect the individual dates. Taken PTO remains in the ordinary history, and search results show matching planned entries directly.
 
 ![Activity List with dated time entries and search](images/activity-list.png)
 
