@@ -25,7 +25,7 @@ Navigate between years, filter by time repository, or choose **This year**. Succ
 3. Click **Add time off** to open a short dialog containing **only eligible new dates**. Choose the **Time repository** and **Type** (configured PTO task) when there is more than one option. Clockoli automatically selects the only available repository or task and hides its selector. Set **Hours per day** (8 by default) and an optional **Description**. The selected dates are shown for confirmation; there is no second calendar or manual start time.
 4. Save. Clockoli immediately queues the complete plan locally. Your teammates will see it after GitHub synchronization. Up to 50 days across a 500-day span can be saved together.
 
-Clockoli automatically chooses a free continuous interval, preferring 09:00 or the next available slot later that day. It checks local time immediately and verifies against GitHub when syncing. If the requested hours cannot fit, it reports a conflict and avoids overlapping or partially saving the plan.
+Clockoli automatically chooses a free continuous interval, preferring 09:00 or the next available slot later that day. If neither fits, it uses the latest earlier start that fits within the same local day. It checks local time immediately and verifies against GitHub when syncing. If the requested hours cannot fit, it reports a conflict and avoids overlapping or partially saving the plan.
 
 ## Remove a day
 

@@ -150,8 +150,8 @@ function timeOffDayStart(date, timezone) {
   throw new Error('This local date does not exist in the selected time zone.');
 }
 
-// Prefer the normal 09:00 workday start; if occupied, use the first
-// contiguous slot after it. Never silently place a normal PTO day overnight.
+// Prefer 09:00 or the first later free slot. If neither fits, use the
+// latest earlier start that fits entirely within the selected local day.
 export function findTimeOffStart(date, durationSeconds, timezone, occupied = []) {
   const day = new Date(date + 'T00:00:00Z');
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date) {
@@ -165,21 +165,24 @@ export function findTimeOffStart(date, durationSeconds, timezone, occupied = [])
   const midnight = timeOffDayStart(date, timezone);
   const normalStart = timeOffStartInstant(date, '09:00', timezone).getTime();
   const durationMs = durationSeconds * 1000;
-  const earliest = durationMs <= end - normalStart ? normalStart : midnight;
+  const preferred = durationMs <= end - normalStart ? normalStart : midnight;
   const intervals = occupied.map(entry => ({
     start: new Date(entry.startedAt).getTime(), end: new Date(entry.endedAt).getTime(),
-  })).filter(item => Number.isFinite(item.start) && item.end > earliest && item.start < end)
+  })).filter(item => Number.isFinite(item.start) && item.end > midnight && item.start < end)
     .sort((a, b) => a.start - b.start);
-  let cursor = earliest;
+  let cursor = midnight, earlier = null;
+  // Include the trailing gap after the last occupied interval.
+  intervals.push({ start: end, end });
   for (const interval of intervals) {
-    if (cursor + durationMs <= interval.start) break;
+    const gapEnd = Math.min(interval.start, end);
+    const start = Math.max(cursor, preferred);
+    if (start + durationMs <= gapEnd) return new Date(start);
+    const latestStart = gapEnd - durationMs;
+    if (latestStart >= cursor && latestStart < preferred) earlier = latestStart;
     cursor = Math.max(cursor, interval.end);
-    if (cursor + durationMs > end) break;
   }
-  if (cursor + durationMs > end) {
-    throw new Error(`No free ${durationSeconds / 3600}-hour interval on ${date}. Change the hours or edit existing time.`);
-  }
-  return new Date(cursor);
+  if (earlier !== null) return new Date(earlier);
+  throw new Error(`No free ${durationSeconds / 3600}-hour interval on ${date}. Change the hours or edit existing time.`);
 }
 
 export function normalizeTimeOffChange(value) {
