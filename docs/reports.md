@@ -32,7 +32,7 @@ The summary shows total tracked time, Work, Time off, Planned time off, billable
 
 ## Team time off
 
-The team calendar, PTO planning, and grouped editing now live in [Time off](time-off.md). Reports continues to display Work, Time off and Planned totals.
+The team calendar, time off planning, and grouped editing now live in [Time off](time-off.md). Reports continues to display Work, Time off and Planned totals.
 
 ## Explore charts
 

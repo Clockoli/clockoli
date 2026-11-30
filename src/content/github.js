@@ -1067,6 +1067,22 @@
     return `${month(range.startDate)} ${Number(range.startDate.slice(-2))}–${range.startDate.slice(0, 7) === range.endDate.slice(0, 7) ? '' : `${month(range.endDate)} `}${Number(range.endDate.slice(-2))}`;
   }
 
+  function plannedTimeOffDateLabel(dates) {
+    const ordered = [...new Set(dates)].sort();
+    const ranges = [];
+    for (const date of ordered) {
+      const last = ranges.at(-1);
+      if (last && Date.parse(date + 'T00:00:00Z') - Date.parse(last.endDate + 'T00:00:00Z') === 86400000) {
+        last.endDate = date;
+      } else ranges.push({ startDate: date, endDate: date });
+    }
+    return ranges.map(range => range.startDate === range.endDate
+      ? new Date(range.startDate + 'T12:00:00Z').toLocaleDateString('en-US', {
+        month: 'short', day: 'numeric', timeZone: 'UTC',
+      })
+      : activityWeekRangeLabel(range)).join(', ');
+  }
+
   function updateActivityWeekSummary() {
     const sections = [document.getElementById?.('activity-summary')?.querySelector('.activity-weekly-summary'),
       compactSurface?.summary].filter(section => section?.isConnected);
@@ -1080,7 +1096,7 @@
       items.filter(item => !item.isTimeOff), week.start, week.end, now) : null;
     const pto = ready ? globalThis.ClockoliWeeklySummary?.summarize(
       items.filter(item => item.isTimeOff), week.start, week.end, now) : null;
-    const ptoText = pto && pto.total !== '0m' ? `+ ${pto.total.replace(/h 0m$/, 'h')} PTO` : '';
+    const ptoText = pto && pto.total !== '0m' ? `+ ${pto.total.replace(/h 0m$/, 'h')} time off` : '';
     for (const section of sections) {
       const span = section.querySelector('.activity-weekly-range');
       if (span) {
@@ -2692,7 +2708,7 @@
       if (!inline.save.hidden) actions.classList.add('dirty');
       const time = el('span', recentTimeText(entry), 'entry-time-range entry-time-display');
       timeRow.append(time, inline.node, inline.duration, actions);
-      if (entry.isTimeOff) actions.before(el('span', isPlannedPto(entry) ? 'Planned PTO' : 'PTO', 'entry-non-billable-badge'));
+      if (entry.isTimeOff) actions.before(el('span', isPlannedPto(entry) ? 'Planned time off' : 'Time off', 'entry-non-billable-badge'));
       else if (nonBillable) actions.before(el('span', 'Non-billable', 'entry-non-billable-badge'));
       timeRow.append(inline.unsaved);
       if (draft?.metadataActive) {
@@ -2798,11 +2814,14 @@
     if (planned.length) {
       const details = el('details', undefined, 'planned-pto-list');
       details.open = plannedPtoListOpen;
-      const days = new Set(planned.map(activityRecordDate)).size;
+      const dates = [...new Set(planned.map(activityRecordDate))];
+      const days = dates.length;
       const total = formatDuration(planned.reduce((sum, entry) => sum + entry.durationSeconds, 0)).replace(/h 0m$/, 'h');
       const summary = el('summary');
-      summary.append(icon('chevron-right', CHEVRON_RIGHT_PATH, 12),
-        el('strong', `Planned PTO · ${days} ${days === 1 ? 'day' : 'days'}`),
+      const label = el('span', undefined, 'planned-pto-list-label');
+      label.append(el('strong', `Planned time off · ${days} ${days === 1 ? 'day' : 'days'}`),
+        el('span', ` · ${plannedTimeOffDateLabel(dates)}`, 'planned-pto-list-dates'));
+      summary.append(icon('chevron-right', CHEVRON_RIGHT_PATH, 12), label,
         el('span', total, 'entry-day-total'));
       const body = el('div', undefined, 'planned-pto-list-body');
       appendGroups(body, planned);
@@ -3803,7 +3822,7 @@
         rowId: projectRowId(projectName),
         url: taskUrlOf(entry),
         taskIdentity: storedTaskIdentityOf(entry),
-        title: `${entry.isTimeOff ? 'PTO · ' : ''}${taskTitleOf(entry) || storedTaskIdentityOf(entry) || 'Untitled task'}`,
+        title: `${entry.isTimeOff ? 'Time off · ' : ''}${taskTitleOf(entry) || storedTaskIdentityOf(entry) || 'Untitled task'}`,
         isTimeOff: entry.isTimeOff === true,
         faviconUrl: siteFaviconUrl(entry),
         githubFavicon: isGitHubTask(entry),
@@ -5655,7 +5674,9 @@
       .planned-pto-list > summary::-webkit-details-marker { display:none }
       .planned-pto-list > summary > svg { flex:none; color:var(--fgColor-muted,var(--ck-fg-muted)) }
       .planned-pto-list[open] > summary > svg { transform:rotate(90deg) }
-      .planned-pto-list > summary > strong { flex:1; min-width:0; font-weight:600 }
+      .planned-pto-list-label { flex:1; min-width:0; overflow-wrap:anywhere }
+      .planned-pto-list-label strong { font-weight:600 }
+      .planned-pto-list-dates { color:var(--fgColor-muted,var(--ck-fg-muted)) }
       .planned-pto-list > summary:focus-visible { outline:2px solid var(--focus-outlineColor,var(--ck-accent)); outline-offset:-2px }
       .planned-pto-list-body { padding:8px; border-top:1px solid var(--borderColor-muted,var(--ck-border-muted)) }
       .activity-list .planned-pto-list-body > .entry:last-child { margin-bottom:0 }

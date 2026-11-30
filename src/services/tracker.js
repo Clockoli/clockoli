@@ -4479,12 +4479,12 @@ export class TrackerService {
     const previous = operation.previous ?? [];
     let proposed = operation.entries ?? [];
     if (operation.singleDayDeletion && (previous.length !== 1 || proposed.length)) {
-      throw new TrackerConflictError('A one-day deletion must target exactly one original PTO record.', 'time_off_invalid');
+      throw new TrackerConflictError('A one-day deletion must target exactly one original time off record.', 'time_off_invalid');
     }
     if (operation.bulkDayDeletion && (operation.singleDayDeletion || !previous.length
         || previous.length > 200 || proposed.length || previous.some(item =>
           !item.taskUrl || !('groupId' in item)))) {
-      throw new TrackerConflictError('Invalid multi-day PTO deletion.', 'time_off_invalid');
+      throw new TrackerConflictError('Invalid multi-day time off deletion.', 'time_off_invalid');
     }
     const anchor = proposed.length ? proposed : previous.map(item => ({ ...item, entryDate: item.date }));
     if (!anchor.length) throw new TrackerConflictError('Empty time off change.', 'time_off_invalid');
