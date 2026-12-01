@@ -368,12 +368,15 @@ function queuedStartLifecycle(queue, operation, user, sameCompletionFields) {
 
   const candidates = [{ entry: stop.entry, edits: [] }];
   let completed = stop.entry, edits = [];
+  // Local optimistic edits retain their original file path until GitHub
+  // acknowledges a move. Accept that path or a verified projected month.
+  const projectedPaths = new Set([stop.monthlyPath]);
   for (const edit of later) {
     // Multi-record edits and deletes are atomic, separate user actions. Never
     // acknowledge only a fragment of one, or skip over an unknown dependency.
     const request = edit.request;
     if (edit.operation !== 'editEntry' || edit.stage !== 'editEntry' || edit.status !== 'pending'
-        || request?.path !== monthlyRecordsPath(user, completed.entryDate)
+        || !projectedPaths.has(request?.path)
         || request.original?.user !== user || !request.edits || typeof request.edits !== 'object'
         || Array.isArray(request.edits)) break;
     try {
@@ -381,6 +384,7 @@ function queuedStartLifecycle(queue, operation, user, sameCompletionFields) {
       if (!sameCompletionFields(request.original, completed)) break;
       const now = new Date(Math.max(Date.parse(edit.lastLocalEditAt ?? edit.queuedAt), Date.parse(completed.updatedAt)));
       completed = applyEntryEdits(completed, request.edits, now);
+      projectedPaths.add(monthlyRecordsPath(user, completed.entryDate));
       edits = [...edits, edit];
       candidates.push({ entry: completed, edits });
     } catch { break; }
