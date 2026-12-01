@@ -324,7 +324,7 @@ function stoppedOverlapTimerParts(queue, timerId) {
 
 // Reconstruct only a well-formed lifecycle of the same stable record ID.
 // Active edits are subsumed by the Stop's snapshot; completed edits form a
- // separate sequence of candidate states, any prefix of which may be saved.
+// separate sequence of candidate states, any prefix of which may be saved.
 function queuedStartLifecycle(queue, operation, user, sameCompletionFields) {
   const active = operation.nextActive, startIndex = queue.indexOf(operation);
   const dependencies = queue.filter(item => item !== operation && stoppedOverlapReferencesEntry(item, active.id));
@@ -372,10 +372,13 @@ function queuedStartLifecycle(queue, operation, user, sameCompletionFields) {
     // Multi-record edits and deletes are atomic, separate user actions. Never
     // acknowledge only a fragment of one, or skip over an unknown dependency.
     const request = edit.request;
-    if (edit.operation !== 'editEntry' || edit.status !== 'pending'
+    if (edit.operation !== 'editEntry' || edit.stage !== 'editEntry' || edit.status !== 'pending'
         || request?.path !== monthlyRecordsPath(user, completed.entryDate)
-        || !sameCompletionFields(request.original, completed)) break;
+        || request.original?.user !== user || !request.edits || typeof request.edits !== 'object'
+        || Array.isArray(request.edits)) break;
     try {
+      validateEntry(request.original);
+      if (!sameCompletionFields(request.original, completed)) break;
       const now = new Date(Math.max(Date.parse(edit.lastLocalEditAt ?? edit.queuedAt), Date.parse(completed.updatedAt)));
       completed = applyEntryEdits(completed, request.edits, now);
       edits = [...edits, edit];
@@ -1480,7 +1483,7 @@ export class TrackerService {
     }).then(state => state.pendingWrites ?? []);
   }
 
-  async syncPending({ canSync = async () => true } = {}) {
+  async syncPending({ canSync = async () => true, recoveryCache = new Map() } = {}) {
     const queue = await this.compactPendingQueue();
     const blockedOperations = [];
     for (const operation of [...queue]) {
@@ -1503,21 +1506,16 @@ export class TrackerService {
       appendQueueDiagnostic(operation, `Sync attempt ${(operation.retryCount ?? 0) + 1} started at ${operation.stage}.`);
       try {
         const operationType = operation.operation ?? operation.stage;
-        // A saved lifecycle can still be queued after an interrupted local
-        // acknowledgement. Check it before replaying either a pending or a
-        // conflicted Start, including Starts without the Add time guard.
-        if (operationType === 'startTimer' && operation.stage === 'startNext'
-            && (operation.status === 'pending' || (operation.status === 'conflict'
-              && ['add_time_overlap_changed', 'queued_start_already_saved', 'queued_start_remote_active'].includes(operation.conflictReason)))
+        // Retry an already conflicted Start's readback without changing its
+        // durable state if GitHub or the local queue changes during verification.
+        if (operationType === 'startTimer' && operation.stage === 'startNext' && operation.status === 'conflict'
+            && ['add_time_overlap_changed', 'queued_start_already_saved'].includes(operation.conflictReason)
             && queue.some(item => ['completeTimer', 'completeTimerAndStart'].includes(item.operation) && item.id === operation.id)) {
           try {
-            if (await this.recoverSavedStoppedStart(operation.id, { allowPending: operation.status === 'pending' })) {
-              return this.syncPending({ canSync });
+            if (await this.recoverSavedStoppedStart(operation.id, { recoveryCache })) {
+              return this.syncPending({ canSync, recoveryCache });
             }
-          } catch (error) {
-            if (operation.status === 'conflict') break; // Keep the original conflict if verification fails.
-            throw error;
-          }
+          } catch { break; }
         }
         if (operation.status === 'conflict') {
           if (String(operation.conflictReason || '').startsWith('queued_write_')) break;
@@ -1567,6 +1565,22 @@ export class TrackerService {
             await this.persistQueueOperation(operation);
           }
         }
+        // Also check pending Starts (including a retryable conflict reset above)
+        // before any remote write. A stale snapshot must not turn a verified
+        // readback into an unchecked Start on the next attempt.
+        if (operationType === 'startTimer' && operation.stage === 'startNext'
+            && operation.status === 'pending'
+            && queue.some(item => ['completeTimer', 'completeTimerAndStart'].includes(item.operation) && item.id === operation.id)) {
+          try {
+            if (await this.recoverSavedStoppedStart(operation.id, { allowPending: true, recoveryCache })) {
+              return this.syncPending({ canSync, recoveryCache });
+            }
+          } catch (error) {
+            if (error instanceof TrackerConflictError && error.reason !== 'queued_start_already_saved') break;
+            throw error;
+          }
+          if (!(await canSync())) break;
+        }
         if (operationType === 'editEntry') assertQueuedEntryIntervals([operation.request]);
         if (operationType === 'editEntries') assertQueuedEntryIntervals(operation.request?.entries);
         if (operation.operation === 'addTime') {
@@ -1576,7 +1590,7 @@ export class TrackerService {
             saved = (await this.addTime({
               taskUrl: entry.taskUrl, taskTitle: entry.taskTitle, startedAt: entry.startedAt,
               endedAt: entry.endedAt, description: entry.description, billable: isBillable(entry),
-            }, { fixedId: entry.id, acceptedEntry: entry, updateCache: false })).entry;
+            }, { fixedId: entry.id, acceptedEntry: entry, updateCache: false, recoveryCache })).entry;
           } catch (error) {
             if (/Select an existing imported task/i.test(error.message || '')) {
               throw new TrackerConflictError(error.message, 'add_time_invalid_identity');
@@ -2698,7 +2712,7 @@ export class TrackerService {
     return { resolved: !remaining.some(item => item.id === timerId || (correctedEdit && item.id === correctedEdit.id)) };
   }
 
-  async readRecoveryHistory({ targetId = null, paths = [] } = {}) {
+  async readRecoveryHistory({ recoveryCache = null } = {}) {
     const activePath = activeRecordPath(this.user);
     const snapshotOptions = { includeActive: activePath, includePaths: [TASK_INDEX_PATH] };
     const [snapshot, remote, index] = await Promise.all([
@@ -2714,32 +2728,28 @@ export class TrackerService {
       try { return [{ ...file, month: monthFromPath(file.path, this.user) }]; }
       catch { return []; }
     });
-    const entries = [], loaded = new Set();
-    const readFiles = async files => {
-      for (let offset = 0; offset < files.length; offset += 6) {
-        const batch = await Promise.all(files.slice(offset, offset + 6).map(async file => {
-          const cached = await this.reports?.cachedMonthly(file.path, file.sha);
-          if (cached) return cached.entries;
-          const blob = await this.github.getBlobText(file.path, file.sha);
-          return parseMonthlyRecords(blob.text, { user: this.user, month: file.month,
-            path: file.path, sha: file.sha });
-        }));
-        entries.push(...batch.flat());
-        for (const file of files.slice(offset, offset + 6)) loaded.add(file.path);
-      }
-    };
-    // A verified task-index ID and its expected monthly partitions are enough
-    // for the automatic readback of an exact completion. A missing or
-    // inconsistent record falls back to the full history at the same snapshot.
-    if (targetId && paths.length) {
-      await readFiles(monthly.filter(file => paths.includes(file.path)));
-      const matches = entries.filter(entry => entry.id === targetId);
-      const indexed = indexedTasksForRecord(index, targetId);
-      if (matches.length === 1 && indexed.length === 1 && indexed[0] === taskUrlOf(matches[0])) {
-        return { snapshot, snapshotOptions, remote, index, entries };
-      }
+    // The index proves membership, not that no duplicate record exists in
+    // another monthly file. Verify the whole history, reusing immutable blobs
+    // at the same path and SHA within this sync pass. Never reuse a changed
+    // blob or a removed file, even when the branch head changes mid-queue.
+    if (recoveryCache) {
+      const paths = new Set(monthly.map(file => file.path));
+      for (const path of recoveryCache.keys()) if (!paths.has(path)) recoveryCache.delete(path);
     }
-    await readFiles(monthly.filter(file => !loaded.has(file.path)));
+    const entries = [];
+    for (let offset = 0; offset < monthly.length; offset += 6) {
+      const batch = await Promise.all(monthly.slice(offset, offset + 6).map(async file => {
+        const previous = recoveryCache?.get(file.path);
+        if (previous?.sha === file.sha) return previous.entries;
+        const cached = await this.reports?.cachedMonthly(file.path, file.sha);
+        const records = cached ? cached.entries : parseMonthlyRecords(
+          (await this.github.getBlobText(file.path, file.sha)).text,
+          { user: this.user, month: file.month, path: file.path, sha: file.sha });
+        recoveryCache?.set(file.path, { sha: file.sha, entries: records });
+        return records;
+      }));
+      entries.push(...batch.flat());
+    }
     return { snapshot, snapshotOptions, remote, index, entries };
   }
 
@@ -2754,7 +2764,7 @@ export class TrackerService {
   // A conflicted Start may represent historical work even after a newer
   // GitHub timer has stopped. Let the user supply the actual End without
   // overwriting a running timer or silently dropping the old Start.
-  async inspectQueuedStartRecovery(operationId, { allowPending = false, fast = false } = {}) {
+  async inspectQueuedStartRecovery(operationId, { allowPending = false, recoveryCache = null } = {}) {
     validateEntryId(operationId);
     const state = await this.store.getState(), queue = state.pendingWrites ?? [];
     const matches = queue.filter(item => item.id === operationId && item.operation === 'startTimer');
@@ -2768,10 +2778,7 @@ export class TrackerService {
     validateActiveTimer(active);
     if (active.id !== operationId || active.user !== this.user) return null;
     const lifecycle = queuedStartLifecycle(queue, operation, this.user, this.sameEditedCompletion.bind(this));
-    const paths = fast && lifecycle ? [...new Set([monthlyRecordsPath(this.user, active.entryDate),
-      ...lifecycle.candidates.map(item => monthlyRecordsPath(this.user, item.entry.entryDate))])] : [];
-    const { snapshot, snapshotOptions, remote, index, entries } = await this.readRecoveryHistory(
-      { targetId: fast ? operationId : null, paths });
+    const { snapshot, snapshotOptions, remote, index, entries } = await this.readRecoveryHistory({ recoveryCache });
     const fileSha = path => snapshot.files.find(file => file.path === path)?.sha ?? null;
     const savedRecords = entries.filter(entry => entry.id === active.id);
     const indexedTasks = indexedTasksForRecord(index, active.id);
@@ -2801,14 +2808,12 @@ export class TrackerService {
     const canConfirm = verified && (!dependent || Boolean(linkedStop)) && !sameTimer(remote, active);
     const pending = recoveryRecordFields(matched?.entry ?? linkedStop?.entry);
     const differs = Boolean(linkedStop && saved && !matched);
-    // Bind confirmation to user data, not retry counters, diagnostics or
-    // other background bookkeeping that may change while the dialog is open.
-    const reviewedStop = lifecycle && (lifecycle.activeEdits.length || lifecycle.candidates.length > 1 || linkedStop.nextActive)
-      ? JSON.stringify({ pending, activeEdits: lifecycle.activeEdits.map(edit => ({
-        id: edit.id, original: edit.original, startedAt: edit.startedAt,
-        description: edit.description, billable: edit.billable,
-      })), stop: recoveryRecordFields(linkedStop.entry), next: recoveryRecordFields(linkedStop.nextActive),
-      edits: lifecycle.candidates.at(-1).edits.map(edit => ({ id: edit.id, request: edit.request })) })
+    // Bind confirmation to the reviewed state and the operations it removes.
+    // Later edits are not discarded unless their net result is already saved;
+    // their large requests and background diagnostics need not travel to Activity.
+    const reviewedStop = lifecycle && (lifecycle.activeEdits.length || matched?.edits.length || linkedStop.nextActive)
+      ? JSON.stringify({ pending, activeEdits: lifecycle.activeEdits.map(edit => edit.id),
+        next: recoveryRecordFields(linkedStop.nextActive), edits: (matched?.edits ?? []).map(edit => edit.id) })
       : JSON.stringify(pending);
     if (alreadySaved) return {
       kind: 'queued_start_recovery', id: operationId, remote: recoveryRecordFields(remote),
@@ -2853,10 +2858,29 @@ export class TrackerService {
             : remote ? 'The GitHub timer cannot be replaced by this queued Start.' : '' };
   }
 
-  async recoverSavedStoppedStart(operationId, { allowPending = false } = {}) {
-    // Most Starts have not yet been saved. Do not fetch their history.
-    if (!indexedTasksForRecord(await this.readTaskIndex(), operationId).length) return false;
-    const inspection = await this.inspectQueuedStartRecovery(operationId, { allowPending, fast: true });
+  async recoverSavedStoppedStart(operationId, { allowPending = false, recoveryCache = null } = {}) {
+    // Most Starts have not yet been saved. Do not scan their history.
+    if (!indexedTasksForRecord(await this.readTaskIndex(), operationId).length) {
+      if (allowPending) {
+        const { pendingWrites } = await this.store.getState();
+        const start = pendingWrites.find(item => item.operation === 'startTimer' && item.id === operationId);
+        // Add time Starts already check the relevant history before writing.
+        // An ordinary queued Start must not replay over a record that exists
+        // in its expected month but is missing from the index.
+        if (start && !start.requireNoOverlap) {
+          const stops = pendingWrites.filter(item => ['completeTimer', 'completeTimerAndStart'].includes(item.operation)
+            && item.id === operationId && item.monthlyPath);
+          const paths = [...new Set([monthlyRecordsPath(this.user, start.nextActive.entryDate), ...stops.map(item => item.monthlyPath)])];
+          const files = await Promise.all(paths.map(path => this.readMonthly(path)));
+          if (files.some(file => file.entries.some(entry => entry.id === operationId))) {
+            throw new TrackerConflictError('The completed timer and GitHub task index do not agree. Local time was kept.',
+              'queued_start_already_saved');
+          }
+        }
+      }
+      return false;
+    }
+    const inspection = await this.inspectQueuedStartRecovery(operationId, { allowPending, recoveryCache });
     const context = this.queuedStartRecoveryContext(inspection);
     if (!inspection?.linkedStop || !context?.canConfirm || !inspection.matched) {
       // Even an unguarded Start must not resurrect an already completed ID.
@@ -4131,7 +4155,7 @@ export class TrackerService {
   }
 
   async addTime({ taskUrl, taskTitle = '', startedAt, endedAt = null, description = '', billable }, {
-    background = false, fixedId = null, acceptedEntry = null, updateCache = true,
+    background = false, fixedId = null, acceptedEntry = null, updateCache = true, recoveryCache = null,
   } = {}) {
     if (background) return this.queueAddTime({ taskUrl, taskTitle, startedAt, endedAt, description, billable });
     const canonical = normalizeStoredTaskIdentity(taskUrl);
@@ -4161,8 +4185,7 @@ export class TrackerService {
     // scans, which are only needed for a new write, not an exact readback.
     const queuedIndex = accepted ? await this.readTaskIndex() : null;
     if (accepted && indexedTasksForRecord(queuedIndex, accepted.id).length) {
-      const history = await this.readRecoveryHistory({ targetId: accepted.id,
-        paths: [monthlyRecordsPath(this.user, accepted.entryDate)] });
+      const history = await this.readRecoveryHistory({ recoveryCache });
       const saved = this.verifiedSavedCompletion(accepted, { entries: history.entries }, history.index);
       if (!saved || sameTimer(history.remote, accepted)) {
         throw new TrackerConflictError('Previously saved Add time has changed on GitHub.', 'add_time_changed');
@@ -4175,6 +4198,11 @@ export class TrackerService {
     if (active && (!end || endMs > new Date(active.startedAt).getTime())) throw new Error('Added time would overlap the running timer.');
     const { files, headSha } = await this.readAddTimeOverlapFiles(originalDay, now,
       localDateInTimezone(end ?? now, accepted?.timezone ?? this.timezone), end ?? now);
+    if (accepted && files.some(file => file.entries.some(entry => entry.id === accepted.id))) {
+      // The exact indexed readback above is the only safe acknowledgement.
+      // A file-only record must not be silently adopted or duplicated.
+      throw new TrackerConflictError('The saved Add time and GitHub task index do not agree. Local time was kept.', 'add_time_changed');
+    }
     if (files.some(file => file.entries.some(entry => entry.id !== fixedId
         && new Date(entry.startedAt).getTime() < (endMs ?? now.getTime())
         && new Date(entry.endedAt).getTime() > startMs))) {
