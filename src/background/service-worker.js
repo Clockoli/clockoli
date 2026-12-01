@@ -36,7 +36,7 @@ import { annotateDestinationRecord, loadDestinationRecords, mergeDestinationReco
 import { ExchangeRateService } from '../services/exchange-rates.js';
 import { readTimeOffSettings, saveTimeOffSettings } from '../services/time-off-settings.js';
 import { assertOwnNotificationBranch, readTimeOffNotificationPreference, saveTimeOffNotificationPreference,
-  flushTimeOffNotifications } from '../services/time-off-notifications.js';
+  createTimeOffNotificationScope, timeOffNotificationsDue, flushTimeOffNotifications } from '../services/time-off-notifications.js';
 import { teamTimeOffCacheScope, readCachedTeamTimeOff, saveCachedTeamTimeOff,
   invalidateCachedTeamTimeOff, getTeamTimeOffCacheRevision } from '../services/time-off-year-cache.js';
 import { TaskMetadataService } from '../services/task-metadata.js';
@@ -105,6 +105,14 @@ const clockifyHistoryScan = createClockifyHistoryScanService({ storageSession: c
 function isNotFound(error) { return error?.status === 404 || error?.code === 'not_found'; }
 
 registerClockifyMigrationProgressPort(chrome.runtime, clockifyMigrationProgressPorts);
+
+function githubForNotificationScope(snapshot) {
+  const scope = createTimeOffNotificationScope({ snapshot, readAuth: () => store.getAuthSnapshot(),
+    credentialProvider: currentCredentialProvider, isTransitioning: () => Boolean(globalThis.clockoliLocalDataTransitioning) });
+  const github = githubForConfig(snapshot.config);
+  github.credentialProvider = scope.credentialProvider;
+  return { github, canSend: scope.canSend };
+}
 
 function githubForConfig(config, { measureMigration = false, rateLimitGate = null } = {}) {
   return new GitHubClient({
@@ -381,11 +389,14 @@ async function contextForDestination(destinationId, { localOnly = false, persist
   // Work-record actor identity belongs to the storage user, not the GitHub
   // credential holder. GitHub itself authenticates the actual writer.
   const storageUserId = config.restoredStorageUserId ?? auth.githubUserId;
+  const personalBranchOwner = /^clockoli\/users\/([1-9]\d*)$/.exec(config.branch || '');
+  const notificationOwnerId = auth.githubUserId ?? (auth.mode === 'pat' && config.storageBranchVersion === 1
+    && !config.restoredStorageUserId && personalBranchOwner ? Number(personalBranchOwner[1]) : null);
   return {
     config, destinationId,
     reports,
     tracker: new TrackerService({ github, store: destinationStore, reports, user, actorId: Number.isSafeInteger(storageUserId) ? `github:${storageUserId}` : `clockoli:${config.repoId}:${user}`, actorName: user, recentDays: config.recentDays || 7,
-      timeOffSettings: options => timeOffSettingsForDestination(destinationId, options) }),
+      timeOffSettings: options => timeOffSettingsForDestination(destinationId, options), notificationOwnerId }),
   };
 }
 
@@ -1495,13 +1506,14 @@ async function handle(message, sender) {
     const destinationId = await requireConfiguredDestinationId(store, message.destinationId);
     const snapshot = await configuredSnapshot({ destinationId, localOnly: true });
     if (!snapshot.config || !snapshot.auth) throw new Error('Time repository is unavailable.');
-    const github = githubForConfig(snapshot.config);
+    const { github, canSend } = githubForNotificationScope(snapshot);
     const result = saving
       ? await saveTimeOffNotificationPreference(github, message.enabled, message.expectedSha)
       : await (async () => {
         await assertOwnNotificationBranch(github);
         return readTimeOffNotificationPreference(github);
       })();
+    if (!(await canSend())) throw new Error('GitHub account or time repository changed. Reload Settings.');
     const local = await store.destinationStore(destinationId).getState();
     const failed = (local.timeOffNotifications ?? []).filter(item => item.status === 'failed');
     return { enabled: result.enabled, sha: result.sha,
@@ -2621,39 +2633,11 @@ function flushTimeOffNotificationsNow() {
   pendingTimeOffNotifications = (async () => {
     const tracking = await store.getTrackingSnapshot();
     for (const [destinationId, entry] of Object.entries(tracking.destinationStates?.entries ?? {})) {
-      if (!(entry.timeOffNotifications ?? []).some(item => ['awaitCommit', 'ready', 'posting'].includes(item.status)
-          && (item.nextAttemptAt ?? 0) <= Date.now())) continue;
+      if (!timeOffNotificationsDue(entry.timeOffNotifications)) continue;
       try {
         const snapshot = await configuredSnapshot({ destinationId, localOnly: true });
         if (!snapshot.auth || !snapshot.config) continue;
-        const accountId = snapshot.auth.githubUserId;
-        // GitHub App access tokens rotate normally. The stable user ID and
-        // configuration generation, rather than the token generation, pin
-        // the delivery to its original account and repository.
-        const sameAccount = auth => auth?.mode === snapshot.auth.mode
-          && (Number.isSafeInteger(accountId) && accountId > 0
-            ? auth.githubUserId === accountId : auth.accessToken === snapshot.auth.accessToken);
-        const canSend = async () => {
-          if (globalThis.clockoliLocalDataTransitioning) return false;
-          const current = await configuredSnapshot({ destinationId, localOnly: true });
-          return Boolean(current.config && sameAccount(current.auth) && current.generation === snapshot.generation
-            && current.config.repoId === snapshot.config.repoId && current.config.branch === snapshot.config.branch);
-        };
-        const github = githubForConfig(snapshot.config);
-        const scopeChanged = () => Object.assign(new Error('GitHub account or time repository changed.'),
-          { code: 'notification_scope_changed' });
-        github.credentialProvider = {
-          getAccessToken: async options => {
-            if (!(await canSend())) throw scopeChanged();
-            const token = await currentCredentialProvider.getAccessToken(options);
-            const after = await store.getAuthSnapshot();
-            if (globalThis.clockoliLocalDataTransitioning || !sameAccount(after.auth)
-                || after.configurationGeneration !== snapshot.generation || after.auth?.accessToken !== token) {
-              throw scopeChanged();
-            }
-            return token;
-          },
-        };
+        const { github, canSend } = githubForNotificationScope(snapshot);
         await flushTimeOffNotifications({ github, store: store.destinationStore(destinationId), canSend });
       } catch { /* Notification delivery must never block or roll back time off. */ }
     }

@@ -34,6 +34,29 @@ export async function readTimeOffNotificationPreference(github, ref) {
 }
 // Storage identity is stable across renames. Never change a restored branch
 // owned by a different account, even if the current token has write access.
+// Pin preferences and comment delivery to the same account and destination,
+// while allowing normal GitHub App token rotation. Reading the auth snapshot
+// also reads the configuration generation in one IndexedDB transaction.
+export function createTimeOffNotificationScope({ snapshot, readAuth, credentialProvider, isTransitioning = () => false }) {
+  const accountId = snapshot.auth.githubUserId;
+  const sameScope = current => current?.configurationGeneration === snapshot.generation
+    && current.auth?.mode === snapshot.auth.mode
+    && (validId(accountId) ? current.auth.githubUserId === accountId
+      : current.auth.accessToken === snapshot.auth.accessToken);
+  const scopeChanged = () => Object.assign(new Error('GitHub account or time repository changed.'),
+    { code: 'notification_scope_changed' });
+  const canSend = async () => !isTransitioning() && sameScope(await readAuth()) && !isTransitioning();
+  return { canSend, credentialProvider: {
+    getAccessToken: async options => {
+      if (!(await canSend())) throw scopeChanged();
+      const token = await credentialProvider.getAccessToken(options);
+      const current = await readAuth();
+      if (isTransitioning() || !sameScope(current) || current.auth?.accessToken !== token) throw scopeChanged();
+      return token;
+    },
+  } };
+}
+
 export async function assertOwnNotificationBranch(github) {
   await github.assertDestinationReachable();
   const identity = await github.getAuthenticatedIdentity();

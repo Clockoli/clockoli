@@ -779,11 +779,13 @@ export class TrackerService {
   constructor({
     github, store, reports = null, user, actorId = '', actorName = user, producer, timezone,
     clock = () => new Date(), idFactory = () => createUlid(), recentDays = 7, timeOffSettings = null,
+    notificationOwnerId = undefined,
   }) {
     this.github = github;
     this.store = store;
     this.reports = reports;
     this.timeOffSettings = timeOffSettings;
+    this.notificationOwnerId = notificationOwnerId;
     this.user = validatePathSegment(user, 'user');
     this.actor = { kind: 'human', id: actorId || `clockoli-user:${this.user}`, name: actorName || this.user };
     this.producer = producer;
@@ -1226,6 +1228,14 @@ export class TrackerService {
     return indexFile;
   }
 
+  timeOffNotificationOwner() {
+    const actorMatch = /^github:(\d+)$/.exec(this.actor.id);
+    const ownerId = this.notificationOwnerId === undefined
+      ? (actorMatch ? Number(actorMatch[1]) : null) : this.notificationOwnerId;
+    return Number.isSafeInteger(ownerId) && ownerId > 0 && this.github.branch === 'clockoli/users/' + ownerId
+      ? ownerId : null;
+  }
+
   async updateCompletedRecords(changes, message, { remove = [], add = [], guards = [], expectedHeadSha = null,
     indexFile = null, notifyTimeOff = false, timeOffOperation = null } = {}) {
     indexFile ||= await this.readTaskIndex();
@@ -1237,9 +1247,8 @@ export class TrackerService {
     // extra notification requests.
     if (notifyTimeOff && [...remove, ...add].some(entry => Date.parse(entry.endedAt) > now.getTime())) {
       try {
-        const actorMatch = /^github:(\d+)$/.exec(this.actor.id);
-        const ownerId = actorMatch ? Number(actorMatch[1]) : null;
-        if (ownerId && this.github.branch === 'clockoli/users/' + ownerId) {
+        const ownerId = this.timeOffNotificationOwner();
+        if (ownerId) {
           let before = remove, after = add;
           if (!timeOffOperation) {
             // The generic Add/Edit/Delete paths also support future time off.
@@ -1925,9 +1934,7 @@ export class TrackerService {
           const startIndex = queue.findIndex(item => item.id === operation.id);
           const batch = [];
           const targets = new Set();
-          const notificationActor = /^github:(\d+)$/.exec(this.actor.id);
-          const canAnnounce = this.timeOffSettings && notificationActor
-            && this.github.branch === 'clockoli/users/' + notificationActor[1];
+          const canAnnounce = this.timeOffSettings && this.timeOffNotificationOwner();
           const mayChangeFuture = candidate => {
             if (!canAnnounce) return false;
             const edits = candidate.request?.edits ?? {};
