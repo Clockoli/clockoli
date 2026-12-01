@@ -1,7 +1,7 @@
 import { parseUserBranchMetadata, USER_METADATA_PATH, userStorageBranch } from './user-storage-branch.js';
 
 export const TIME_OFF_PREFERENCES_PATH = '.clockoli/preferences.json';
-const ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+const ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 const SHA = /^[0-9a-f]{40}$/i;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -66,7 +66,7 @@ function futureRows(entries, now) {
   })).sort((a, b) => a.date.localeCompare(b.date) || a.startedAt.localeCompare(b.startedAt) || a.endedAt.localeCompare(b.endedAt));
 }
 function validRows(rows) {
-  return Array.isArray(rows) && rows.length <= 200 && rows.every(row => DAY.test(row.date || '')
+  return Array.isArray(rows) && rows.length <= 500 && rows.every(row => row && DAY.test(row.date || '')
     && Number.isFinite(Date.parse(row.date + 'T12:00:00Z'))
     && Number.isFinite(Date.parse(row.startedAt)) && Number.isFinite(Date.parse(row.endedAt))
     && Date.parse(row.endedAt) > Date.parse(row.startedAt)
@@ -74,6 +74,7 @@ function validRows(rows) {
 }
 export function makeTimeOffNotification(operation, originals, proposed, now, ownerId) {
   if (!validId(ownerId) || !ID.test(operation.id || '')) return null;
+  if (!Number.isFinite(Number(now))) return null;
   const before = futureRows(originals, Number(now)), after = futureRows(proposed, Number(now));
   if (!validRows(before) || !validRows(after) || (!before.length && !after.length)) return null;
   // A description-only edit does not change availability. Never copy private
@@ -156,6 +157,25 @@ export async function timeOffNotificationRecipients(github, ownerId) {
       try { user = await github.request('/user/' + id); }
       catch (error) { if (missing(error)) return null; throw error; }
       if (user?.id !== id || !LOGIN.test(user.login || '')) return null;
+      // Removing access does not delete the user's storage branch. Only
+      // mention current collaborators, and verify that the resolved login
+      // still belongs to the numeric account whose preference we read.
+      let access;
+      try {
+        access = await github.request(base(github) + '/collaborators/' + encodeURIComponent(user.login) + '/permission');
+      } catch (error) { if (missing(error)) return null; throw error; }
+      if (access?.user?.id !== id || access.user.login?.toLowerCase() !== user.login.toLowerCase()
+          || !['admin', 'maintain', 'write', 'triage', 'read'].includes(access.permission)) return null;
+      // A preference could have changed since the branch-head snapshot,
+      // e.g. while processing other members or resolving a renamed login.
+      // Re-read against the current branch immediately before returning it.
+      try {
+        const current = await readTimeOffNotificationPreference(client);
+        if (!current.enabled) return null;
+      } catch (error) {
+        if (error?.code === 'invalid_notification_preferences') return null;
+        throw error;
+      }
       return user.login.toLowerCase();
     }));
     recipients.push(...batch.filter(Boolean));
@@ -248,9 +268,16 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
   let identity;
   try { identity = await assertOwnNotificationBranch(github); }
   catch (error) {
-    if (error?.code !== 'foreign_notification_branch') throw error;
-    for (const notice of live) await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha
-      ? { ...item, status: 'failed', error: error.message } : undefined);
+    // Access/auth outages previously triggered a full preflight every minute.
+    // Back off without blocking other destinations or overwriting a newer SHA.
+    const foreign = error?.code === 'foreign_notification_branch';
+    for (const notice of live) await updateNotice(store, notice.id, item => {
+      if (item.commitSha !== notice.commitSha || !['ready', 'awaitCommit', 'posting'].includes(item.status)) return undefined;
+      if (foreign) return { ...item, status: 'failed', error: error.message };
+      const attempts = (item.attempts ?? 0) + 1;
+      return { ...item, attempts, nextAttemptAt: retryAt(error, attempts, now()),
+        error: 'Could not verify access to the time repository.' };
+    });
     return;
   }
   for (const notice of live) {
@@ -273,7 +300,8 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
     });
     try {
       if (!Number.isFinite(notice.expiresAt) || notice.expiresAt <= now()) { await finish(); continue; }
-      timeOffNotificationContent(notice);
+      try { timeOffNotificationContent(notice); }
+      catch { await fail('Invalid time off notification data.'); continue; }
       if (!(await publishedNotificationCommit(github, notice))) {
         if (notice.status === 'awaitCommit') {
           if ((notice.attempts ?? 0) >= 5) await finish();
@@ -291,9 +319,13 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       }
       if (!['ready', 'awaitCommit'].includes(notice.status)) { await fail('Invalid notification state.'); continue; }
       const recipients = await timeOffNotificationRecipients(github, notice.ownerId);
-      if (!recipients.length) { await finish(); continue; }
+      if (!recipients.length || notice.expiresAt <= now()) { await finish(); continue; }
       if (!(await canSend())) return;
       const body = timeOffNotificationContent(notice, recipients).body;
+      // Revalidate the private destination after potentially long recipient
+      // discovery: repository access or visibility may have changed.
+      await github.assertDestinationReachable();
+      if (!(await canSend())) return;
       // Atomic local claim, persisted before POST, survives worker restart.
       const claimed = await transition(item => ['ready', 'awaitCommit'].includes(item.status)
         ? { ...item, status: 'posting', attempts: 0, nextAttemptAt: now() } : undefined);
@@ -305,8 +337,15 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
         return;
       }
       try {
-        await github.request(base(github) + '/commits/' + notice.commitSha + '/comments',
+        const response = await github.request(base(github) + '/commits/' + notice.commitSha + '/comments',
           { method: 'POST', body: JSON.stringify({ body }) });
+        // An empty or malformed success body is ambiguous too. Reconcile
+        // through the existing comment marker rather than issuing another POST.
+        if (!validId(response?.id) || response.user?.id !== notice.ownerId
+            || response.commit_id !== notice.commitSha || !String(response.body || '').includes(marker(notice.id))) {
+          await retry();
+          continue;
+        }
       } catch (error) {
         if (error?.code === 'rate_limit' || error?.status === 429 || error?.status === 401) {
           // A definite HTTP rejection did not create a comment.

@@ -2633,8 +2633,23 @@ function flushTimeOffNotificationsNow() {
             && current.authGeneration === snapshot.authGeneration
             && current.config.repoId === snapshot.config.repoId && current.config.branch === snapshot.config.branch);
         };
-        await flushTimeOffNotifications({ github: githubForConfig(snapshot.config),
-          store: store.destinationStore(destinationId), canSend });
+        const github = githubForConfig(snapshot.config);
+        const accountId = snapshot.auth.githubUserId;
+        github.credentialProvider = {
+          getAccessToken: async options => {
+            const before = await store.getAuthSnapshot();
+            if (globalThis.clockoliLocalDataTransitioning || before.auth?.githubUserId !== accountId
+                || before.authGeneration !== snapshot.authGeneration) throw new Error('GitHub account changed.');
+            const token = await currentCredentialProvider.getAccessToken(options);
+            const after = await store.getAuthSnapshot();
+            // The token may have rotated, but it must still be the token of
+            // the same pinned account and live auth generation.
+            if (globalThis.clockoliLocalDataTransitioning || after.auth?.githubUserId !== accountId
+                || after.auth?.accessToken !== token) throw new Error('GitHub account changed.');
+            return token;
+          },
+        };
+        await flushTimeOffNotifications({ github, store: store.destinationStore(destinationId), canSend });
       } catch { /* Notification delivery must never block or roll back time off. */ }
     }
   })().finally(() => { pendingTimeOffNotifications = null; });

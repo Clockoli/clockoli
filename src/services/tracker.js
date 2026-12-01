@@ -1760,7 +1760,13 @@ export class TrackerService {
           if (['completeTimer', 'completeTimerAndStart'].includes(operationType)
               && ['verifyActive', 'appendMonthly', 'commitCompletion'].includes(operation.stage)) {
             try { recoveredStop = await this.queueMatchingStopRetry(operation.id); }
-            catch { break; } // A failed check must not turn a conflict into an unchecked write.
+            catch {
+              // A failed recovery read cannot authorize saving the Stop, but
+              // must not prevent a guarded deletion of its blocking PTO.
+              if (operation.conflictReason !== 'completion_time_off_overlap') break;
+              blockedOperations.push(operation);
+              continue;
+            }
           }
           if (recoveredStop) {
             Object.assign(operation, recoveredStop);
@@ -1919,7 +1925,11 @@ export class TrackerService {
           const startIndex = queue.findIndex(item => item.id === operation.id);
           const batch = [];
           const targets = new Set();
+          const notificationActor = /^github:(\d+)$/.exec(this.actor.id);
+          const canAnnounce = this.timeOffSettings && notificationActor
+            && this.github.branch === 'clockoli/users/' + notificationActor[1];
           const mayChangeFuture = candidate => {
+            if (!canAnnounce) return false;
             const edits = candidate.request?.edits ?? {};
             return ['startedAt', 'endedAt', 'taskUrl', 'issue'].some(key => Object.hasOwn(edits, key))
               && [candidate.request?.original?.endedAt, edits.endedAt, edits.startedAt]
