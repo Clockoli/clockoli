@@ -63,25 +63,45 @@ const dayLabel = date => dateAt(date).toLocaleDateString('en-US', {
 });
 function compactDateRanges(dates, { alwaysYear = false } = {}) {
   const ordered = [...new Set(dates)].sort(), ranges = [];
+  if (!ordered.length) return '';
   const currentYear = today().slice(0, 4);
+  const multipleYears = ordered[0].slice(0, 4) !== ordered.at(-1).slice(0, 4);
   for (const date of ordered) {
     const last = ranges.at(-1);
     if (last && addDays(last.end, 1) === date) last.end = date;
     else ranges.push({ start: date, end: date });
   }
-  const short = (date, year) => dateAt(date).toLocaleDateString('en-US', {
-    month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}), timeZone: 'UTC',
+  const short = date => dateAt(date).toLocaleDateString('en-US', {
+    month: 'short', day: 'numeric', timeZone: 'UTC',
   });
-  return ranges.map(({ start, end }) => {
-    const sameYear = start.slice(0, 4) === end.slice(0, 4);
-    const year = alwaysYear || !sameYear || start.slice(0, 4) !== currentYear;
-    if (start === end) return short(start, year);
-    if (!sameYear) return short(start, true) + ' – ' + short(end, true);
-    if (start.slice(0, 7) === end.slice(0, 7)) {
-      return short(start, false) + '–' + Number(end.slice(-2)) + (year ? ', ' + end.slice(0, 4) : '');
+  const segments = [];
+  let group = null;
+  const flush = () => {
+    if (!group) return;
+    const showYear = alwaysYear || multipleYears || group.year !== currentYear;
+    segments.push(group.labels.join(', ') + (showYear ? ', ' + group.year : ''));
+    group = null;
+  };
+  for (const { start, end } of ranges) {
+    const year = start.slice(0, 4), month = start.slice(0, 7);
+    if (year !== end.slice(0, 4)) {
+      flush();
+      segments.push(dateLabel(start) + ' – ' + dateLabel(end));
+      continue;
     }
-    return short(start, false) + ' – ' + short(end, year);
-  }).join(', ');
+    if (!group || group.year !== year) {
+      flush();
+      group = { year, lastMonth: '', labels: [] };
+    }
+    const first = group.lastMonth === month ? String(Number(start.slice(-2))) : short(start);
+    const endMonth = end.slice(0, 7);
+    group.labels.push(start === end ? first : month === endMonth
+      ? first + '–' + Number(end.slice(-2))
+      : first + ' – ' + short(end));
+    group.lastMonth = endMonth;
+  }
+  flush();
+  return segments.join('; ');
 }
 
 function selectedMyEntries() {
@@ -111,6 +131,8 @@ function updateAddButton() {
           + (count < selectedDates.size ? ' Days with your existing time off are excluded.' : '');
   const summary = $('year-selection-summary');
   summary.hidden = selectedDates.size === 0;
+  $('clear-year-selection').disabled = state.formBusy || state.deletionBusy
+    || $('time-off-dialog').open || $('time-off-cancel-dialog').open;
   $('year-selection-count').textContent = selectedDates.size + (selectedDates.size === 1 ? ' day selected' : ' days selected');
   $('year-selection-dates').textContent = compactDateRanges(selectedDates);
   const own = selectedMyEntries();
@@ -245,9 +267,11 @@ function updateYearStats(records) {
     ? yearlyTimeOffTotals(records, state.year, state.selectedUser, state.currentUsers)
     : null;
   const subject = $('time-off-stats-subject');
-  subject.textContent = state.selectedUser ? '@' + state.selectedUser : 'My time off';
   subject.setAttribute('aria-pressed', String(state.myOnly));
   subject.title = state.myOnly ? 'Show everyone' : 'Show only my time off';
+  const filteredSubject = $('time-off-filtered-subject');
+  filteredSubject.textContent = state.selectedUser ? '@' + state.selectedUser : '';
+  filteredSubject.hidden = !state.selectedUser;
   $('time-off-taken-days').textContent = stats ? String(stats.taken) : '—';
   $('time-off-planned-days').textContent = stats ? String(stats.planned) : '—';
   $('time-off-taken-unit').textContent = stats?.taken === 1 ? 'day' : 'days';
@@ -338,7 +362,14 @@ function toggleMyTimeOff() {
 }
 function handleUserSearchKeydown(event) {
   const input = $('time-off-user-search'), host = $('time-off-user-suggestions');
-  if (event.key === 'Escape') { closeUserSuggestions(); return; }
+  if (event.key === 'Escape') {
+    if (!host.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeUserSuggestions();
+    }
+    return;
+  }
   if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
   if (host.hidden) renderUserSuggestions();
   const options = [...host.querySelectorAll('[role="option"]')];
@@ -666,6 +697,14 @@ function updateSelectedCells(old) {
   }
   updateAddButton();
 }
+function clearDateSelection() {
+  if (state.formBusy || state.deletionBusy || $('time-off-dialog').open || $('time-off-cancel-dialog').open) return false;
+  const old = new Set(selectedDates);
+  selectedDates.clear();
+  selectionAnchor = null;
+  if (old.size) updateSelectedCells(old);
+  return old.size > 0;
+}
 function toggleDateSelection(date, shift = false) {
   const old = new Set(selectedDates), next = new Set(selectedDates);
   if (shift && selectionAnchor) {
@@ -898,7 +937,15 @@ document.addEventListener('pointerdown', event => {
   if (!$('year-grid').contains(event.target) && !$('upcoming-time-off').contains(event.target)) clearPlanPreview();
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') clearPlanPreview();
+  if (event.key !== 'Escape' || event.defaultPrevented || state.formBusy || state.deletionBusy
+      || $('time-off-dialog').open || $('time-off-cancel-dialog').open) return;
+  const hadPreview = previewGroupKey !== null;
+  const cleared = clearDateSelection();
+  clearPlanPreview();
+  if (cleared || hadPreview) event.preventDefault();
+});
+$('clear-year-selection').addEventListener('click', () => {
+  if (clearDateSelection()) $('year-grid').closest('.time-off-year-scroll').focus({ preventScroll: true });
 });
 $('new-time-off').addEventListener('click', openForm);
 $('delete-selected-time-off').addEventListener('click', openDeleteSelected);

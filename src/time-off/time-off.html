@@ -61,7 +61,8 @@
               role="listbox" aria-label="GitHub users" hidden></div>
           </div>
           <div class="time-off-year-stats" aria-live="polite" aria-atomic="true">
-            <button id="time-off-stats-subject" type="button" class="time-off-stats-subject" aria-pressed="false" title="Show only my time off">My time off</button>
+            <button id="time-off-stats-subject" type="button" class="time-off-stats-subject" aria-pressed="false" title="Show only my time off"><span class="time-off-own-filter-mark" aria-hidden="true"></span>My time off</button>
+            <span id="time-off-filtered-subject" class="time-off-filtered-subject" hidden></span>
             <span class="time-off-stat">Taken: <strong id="time-off-taken-days">—</strong> <span id="time-off-taken-unit">days</span></span>
             <span class="time-off-stat">Planned: <strong id="time-off-planned-days">—</strong> <span id="time-off-planned-unit">days</span></span>
           </div>
@@ -71,7 +72,10 @@
         </div>
         <div class="time-off-year-actions">
           <div id="year-selection-summary" aria-live="polite" hidden>
-            <strong id="year-selection-count"></strong>
+            <div class="time-off-selection-heading">
+              <strong id="year-selection-count"></strong>
+              <button id="clear-year-selection" type="button" class="time-off-clear-selection" title="Clear selection (Esc)" aria-keyshortcuts="Escape">Clear selection</button>
+            </div>
             <span id="year-selection-dates"></span>
           </div>
           <button id="delete-selected-time-off" type="button" class="time-off-danger" hidden>Delete time off</button>
