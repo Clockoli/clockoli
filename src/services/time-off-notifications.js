@@ -13,19 +13,20 @@ const trailer = id => 'Clockoli-Time-Off-Operation: ' + id;
 const iso = value => new Date(value).toISOString();
 
 function parsePreferences(text) {
-  const value = JSON.parse(text);
+  let value;
+  try { value = JSON.parse(text); } catch { /* Treat malformed JSON as invalid, not as opt-in. */ }
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
       || !value.notifications || typeof value.notifications !== 'object' || Array.isArray(value.notifications)
       || typeof value.notifications.timeOffChanges !== 'boolean') {
-    throw new Error('Invalid Clockoli notification preferences.');
+    throw Object.assign(new Error('Invalid Clockoli notification preferences.'), { code: 'invalid_notification_preferences' });
   }
   return value;
 }
 export async function readTimeOffNotificationPreference(github, ref) {
   try {
     const file = await github.getText(TIME_OFF_PREFERENCES_PATH, ref ? { ref } : {});
-    return { enabled: parsePreferences(file.text).notifications.timeOffChanges, sha: file.sha,
-      preferences: parsePreferences(file.text) };
+    const preferences = parsePreferences(file.text);
+    return { enabled: preferences.notifications.timeOffChanges, sha: file.sha, preferences };
   } catch (error) {
     if (!missing(error)) throw error;
     return { enabled: true, sha: null, preferences: { version: 1, notifications: { timeOffChanges: true } } };
@@ -36,9 +37,12 @@ export async function readTimeOffNotificationPreference(github, ref) {
 export async function assertOwnNotificationBranch(github) {
   await github.assertDestinationReachable();
   const identity = await github.getAuthenticatedIdentity();
-  if (github.branch !== userStorageBranch(identity.id)) throw new Error('Connect your own Clockoli personal branch to manage notifications.');
+  if (github.branch !== userStorageBranch(identity.id)) {
+    throw Object.assign(new Error('Connect your own Clockoli personal branch to manage notifications.'), { code: 'foreign_notification_branch' });
+  }
   const metadata = parseUserBranchMetadata((await github.getText(USER_METADATA_PATH)).text);
-  if (metadata.id !== identity.id) throw new Error('Clockoli notification branch ownership could not be verified.');
+  if (metadata.id !== identity.id) throw Object.assign(new Error('Clockoli notification branch ownership could not be verified.'),
+    { code: 'foreign_notification_branch' });
   return identity;
 }
 export async function saveTimeOffNotificationPreference(github, enabled, expectedSha) {
@@ -110,9 +114,17 @@ export function timeOffNotificationContent(notice, recipients = []) {
   const date = dateRanges(after.length ? after : before);
   const title = (action === 'planned' ? 'Time off: ' : 'Time off ' + action + ': ') + date;
   const subject = title.length > 180 ? title.slice(0, 177) + '...' : title;
-  const description = action === 'planned' ? "I've planned time off.\n\n**" + details(after) + '**'
-    : action === 'cancelled' ? "I've cancelled my planned time off for these dates.\n\n**" + details(before) + '**'
-      : "I've changed my time off plans.\n\nPrevious: ~~" + details(before) + "~~\n\n**Updated: " + details(after) + '**';
+  const windows = rows => rows.map(row => {
+    const start = new Date(row.startedAt).toISOString(), end = new Date(row.endedAt).toISOString();
+    return start.slice(0, 10) + ' ' + start.slice(11, 16) + ' – '
+      + (end.slice(0, 10) === start.slice(0, 10) ? '' : end.slice(0, 10) + ' ') + end.slice(11, 16);
+  }).join('; ') + ' UTC';
+  const sameSummary = action === 'changed' && details(before) === details(after);
+  const oldDetails = details(before) + (sameSummary ? ' (' + windows(before) + ')' : '');
+  const newDetails = details(after) + (sameSummary ? ' (' + windows(after) + ')' : '');
+  const description = action === 'planned' ? "I've planned time off.\n\n**" + newDetails + '**'
+    : action === 'cancelled' ? "I've cancelled my planned time off for these dates.\n\n**" + oldDetails + '**'
+      : "I've changed my time off plans.\n\nPrevious: ~~" + oldDetails + "~~\n\n**Updated: " + newDetails + '**';
   const mentions = [...new Set(recipients.filter(login => LOGIN.test(login)).map(login => login.toLowerCase()))].map(login => '@' + login).join(' ');
   return { message: subject + '\n\n' + trailer(notice.id),
     body: description + (mentions ? '\n\n' + mentions : '') + '\n\n[Sent via Clockoli](https://clockoli.com)\n\n' + marker(notice.id) };
@@ -127,15 +139,16 @@ export async function timeOffNotificationRecipients(github, ownerId) {
       const id = match && Number(match[1]);
       if (!validId(id) || id === ownerId || !SHA.test(headSha || '')) return null;
       const client = github.forBranch(branch, 'custom');
-      let metadata;
-      try { metadata = parseUserBranchMetadata((await client.getText(USER_METADATA_PATH, { ref: headSha })).text); }
-      catch (error) { if (missing(error) || !error?.status) return null; throw error; }
+      let file, metadata;
+      try { file = await client.getText(USER_METADATA_PATH, { ref: headSha }); }
+      catch (error) { if (missing(error)) return null; throw error; }
+      try { metadata = parseUserBranchMetadata(file.text); } catch { return null; }
       if (metadata.id !== id) return null;
       let preference;
       try { preference = await readTimeOffNotificationPreference(client, headSha); }
       catch (error) {
         // Invalid preferences fail closed rather than silently opting the user in.
-        if (!error?.status) return null;
+        if (error?.code === 'invalid_notification_preferences') return null;
         throw error;
       }
       if (!preference.enabled) return null;
@@ -192,21 +205,66 @@ async function updateNotice(store, id, update) {
   return changed;
 }
 
+// Persist a candidate SHA before PATCHing its ref. This also covers the
+// direct Activity write paths, and recovery when the response to PATCH is lost.
+// The worker verifies reachability before mentioning anyone.
+export async function registerTimeOffNotification(github, store, notice, commitSha) {
+  if (!SHA.test(commitSha || '')) throw new Error('Invalid notification commit SHA.');
+  const old = (await store.getState()).timeOffNotifications?.find(item => item.id === notice.id);
+  if (old && (old.status !== 'awaitCommit' || old.commitSha === commitSha)) return false;
+  if (old && await publishedNotificationCommit(github, old)) return false;
+  let registered = false;
+  await store.mutateState(state => {
+    const queue = state.timeOffNotifications ?? [];
+    const current = queue.find(item => item.id === notice.id);
+    if (current && (!old || current.commitSha !== old.commitSha || current.status !== 'awaitCommit')) return null;
+    const retained = queue.filter(item => item.id !== notice.id);
+    const terminal = retained.filter(item => ['sent', 'failed'].includes(item.status)).slice(-99);
+    registered = true;
+    return { timeOffNotifications: [...terminal, ...retained.filter(item => !['sent', 'failed'].includes(item.status)),
+      { ...notice, commitSha, status: 'awaitCommit' }] };
+  });
+  return registered;
+}
+export async function confirmTimeOffNotification(store, id, commitSha) {
+  return updateNotice(store, id, item => item.commitSha === commitSha && item.status === 'awaitCommit'
+    ? { ...item, status: 'ready', attempts: 0, nextAttemptAt: 0 } : undefined);
+}
+
 export async function flushTimeOffNotifications({ github, store, now = Date.now, canSend = async () => true }) {
   const snapshot = await store.getState();
   const queue = (snapshot.timeOffNotifications ?? []).filter(item =>
-    item.status !== 'failed' && (item.nextAttemptAt ?? 0) <= now()).slice(0, 10);
+    ['awaitCommit', 'ready', 'posting'].includes(item.status) && (item.nextAttemptAt ?? 0) <= now()).slice(0, 10);
   if (!queue.length || !(await canSend())) return;
-  const identity = await assertOwnNotificationBranch(github);
   for (const notice of queue) {
+    if (!Number.isFinite(notice.expiresAt) || notice.expiresAt <= now()) {
+      await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha ? null : undefined);
+    }
+  }
+  const live = queue.filter(notice => Number.isFinite(notice.expiresAt) && notice.expiresAt > now());
+  if (!live.length) return;
+  let identity;
+  try { identity = await assertOwnNotificationBranch(github); }
+  catch (error) {
+    if (error?.code !== 'foreign_notification_branch') throw error;
+    for (const notice of live) await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha
+      ? { ...item, status: 'failed', error: error.message } : undefined);
+    return;
+  }
+  for (const notice of live) {
     if (!(await canSend())) return;
     if (notice.ownerId !== identity.id) {
       await updateNotice(store, notice.id, item => ({ ...item, status: 'failed', error: 'Notification belongs to another GitHub account.' }));
       continue;
     }
-    const finish = () => updateNotice(store, notice.id, () => null);
-    const fail = message => updateNotice(store, notice.id, item => ({ ...item, status: 'failed', error: message }));
-    const retry = error => updateNotice(store, notice.id, item => {
+    // Match the exact candidate SHA: a retried data write can replace an
+    // unpublished candidate while this worker is checking its old snapshot.
+    const transition = update => updateNotice(store, notice.id,
+      item => item.commitSha === notice.commitSha && !['sent', 'failed'].includes(item.status) ? update(item) : undefined);
+    const finish = (sent = false) => transition(item => sent ? { id: item.id, ownerId: item.ownerId,
+      commitSha: item.commitSha, expiresAt: item.expiresAt, status: 'sent' } : null);
+    const fail = message => transition(item => ({ ...item, status: 'failed', error: message }));
+    const retry = error => transition(item => {
       const attempts = (item.attempts ?? 0) + 1;
       return { ...item, attempts, nextAttemptAt: retryAt(error, attempts, now()) };
     });
@@ -214,10 +272,13 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       if (!Number.isFinite(notice.expiresAt) || notice.expiresAt <= now()) { await finish(); continue; }
       timeOffNotificationContent(notice);
       if (!(await publishedNotificationCommit(github, notice))) {
-        await fail('The time off commit is not published on your personal branch.');
+        if (notice.status === 'awaitCommit') {
+          if ((notice.attempts ?? 0) >= 5) await finish();
+          else await retry();
+        } else await fail('The time off commit is not published on your personal branch.');
         continue;
       }
-      if (await alreadyCommented(github, notice)) { await finish(); continue; }
+      if (await alreadyCommented(github, notice)) { await finish(true); continue; }
       // A lost response cannot be distinguished from an accepted POST. Do not
       // automatically POST again, even if the comment is not visible yet.
       if (notice.status === 'posting') {
@@ -225,13 +286,13 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
         else await retry();
         continue;
       }
-      if (notice.status !== 'ready') { await fail('Invalid notification state.'); continue; }
+      if (!['ready', 'awaitCommit'].includes(notice.status)) { await fail('Invalid notification state.'); continue; }
       const recipients = await timeOffNotificationRecipients(github, notice.ownerId);
       if (!recipients.length) { await finish(); continue; }
       if (!(await canSend())) return;
       const body = timeOffNotificationContent(notice, recipients).body;
       // Atomic local claim, persisted before POST, survives worker restart.
-      const claimed = await updateNotice(store, notice.id, item => item.status === 'ready'
+      const claimed = await transition(item => ['ready', 'awaitCommit'].includes(item.status)
         ? { ...item, status: 'posting', attempts: 0, nextAttemptAt: now() } : undefined);
       if (!claimed) continue;
       try {
@@ -240,14 +301,14 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       } catch (error) {
         if (error?.code === 'rate_limit' || error?.status === 429 || error?.status === 401) {
           // A definite HTTP rejection did not create a comment.
-          await updateNotice(store, notice.id, item => ({ ...item, status: 'ready',
+          await transition(item => ({ ...item, status: 'ready',
             attempts: (item.attempts ?? 0) + 1, nextAttemptAt: retryAt(error, 0, now()) }));
         } else if ([403, 404, 422].includes(error?.status)) {
           await fail('GitHub rejected the time off comment. Commit comments may be disabled or inaccessible.');
         } else await retry(error);
         continue;
       }
-      await finish();
+      await finish(true);
     } catch (error) {
       await retry(error);
     }
