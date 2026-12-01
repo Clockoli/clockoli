@@ -2461,9 +2461,22 @@ function fullBackupPassword(confirmExport = false) {
   return password;
 }
 
-function reloadAfterLocalDataChange() {
+async function reloadAfterLocalDataChange() {
+  repositoryPollingStopped = true;
   stopRepositoryMonitoring();
-  chrome.runtime.reload();
+  clearTimeout(pollTimer);
+  // A full extension reload is not a reliable way to refresh already-open
+  // extension pages. Reload those pages explicitly after their shared local
+  // preferences have been replaced, without touching unrelated web pages.
+  try {
+    const origin = chrome.runtime.getURL('');
+    const current = await chrome.tabs.getCurrent();
+    const tabs = await chrome.tabs.query({});
+    await Promise.allSettled(tabs
+      .filter(tab => Number.isInteger(tab.id) && tab.id !== current?.id && tab.url?.startsWith(origin))
+      .map(tab => chrome.tabs.reload(tab.id)));
+  } catch { /* The current Settings page still has to reload. */ }
+  window.location.reload();
 }
 
 function downloadText(text, filename) {
@@ -2728,8 +2741,8 @@ $('clear-local').addEventListener('click', async () => {
   $('clear-local').disabled = true;
   try {
     await send({ type: 'RESET_FULL_LOCAL_DATA' });
-    localStorage.clear();
-    reloadAfterLocalDataChange();
+    try { localStorage.clear(); }
+    finally { await reloadAfterLocalDataChange(); }
   } catch (error) { message(error.message, 'error'); }
   finally { $('clear-local').disabled = false; }
 });
@@ -3270,7 +3283,7 @@ $('import-full-local-backup-file').addEventListener('change', async () => {
     try {
       replaceLocalStorage(restored.localStorage);
       localStorage.setItem(RESTORE_AUTH_DIAGNOSTIC, restored.authRestore || 'unknown');
-    } finally { reloadAfterLocalDataChange(); }
+    } finally { await reloadAfterLocalDataChange(); }
   } catch (error) {
     if (error.code !== 'invalid_backup_password') message(error.message || 'Could not restore full backup.', 'error');
   } finally { input.value = ''; input.disabled = false; $('full-backup-password').value = ''; }
