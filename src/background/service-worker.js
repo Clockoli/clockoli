@@ -1126,7 +1126,8 @@ function resumeClockifyMigration(requestId = null) {
 
 async function replaceFullLocalData(operation) {
   // A passive GitHub pull is not on the mutation executor. Finish any pull
-  // before wiping storage, and stop new pulls and syncs until the reload.
+  // before replacing storage. The transition ends when the transaction ends,
+  // not when an extension page happens to restart this worker.
   globalThis.clockoliLocalDataTransitioning = true;
   const brokers = [currentCredentialProvider, pendingCredentialProvider];
   try {
@@ -1134,12 +1135,15 @@ async function replaceFullLocalData(operation) {
     // executor. Freeze new refreshes and let active ones persist before restore.
     await Promise.all(brokers.map(broker => broker.pauseForLocalDataChange()));
     if (pendingPull) await pendingPull.catch(() => {});
-    return await operation();
-  } catch (error) {
+    const result = await operation();
+    destinationValidationCache.clear();
+    // Restore the toolbar preference even when the browser keeps this worker.
+    await store.getToolbarClickMode().then(applyToolbarClickMode).catch(() => {});
+    return result;
+  } finally {
     for (const broker of brokers) broker.resumeAfterLocalDataChange();
     globalThis.clockoliLocalDataTransitioning = false;
     requestPendingSync();
-    throw error;
   }
 }
 
@@ -2076,6 +2080,12 @@ async function handle(message, sender) {
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'LOCAL_PREFERENCES_CHANGED' || message?.type === 'TOOLBAR_CONTEXT_UPDATED') return undefined;
+  // Do not enqueue stale commands behind a backup replacement. They would
+  // otherwise execute against the newly restored account's local state.
+  if (globalThis.clockoliLocalDataTransitioning) {
+    sendResponse({ ok: false, error: serializeError(new Error('Clockoli is reloading after a local data change.'), message) });
+    return false;
+  }
   const reportReadOnly = ['LOAD_REPORT', 'LOAD_TASK_PARTICIPANTS', 'CANCEL_REPORT', 'GET_EXCHANGE_RATES'].includes(message?.type);
   const localStateRead = ['GET_STATE', 'GET_PAGE_STATE'].includes(message?.type) && !message?.refresh;
   const readOnly = reportReadOnly || localStateRead || ['GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS'].includes(message?.type);
