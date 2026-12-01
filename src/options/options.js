@@ -781,6 +781,51 @@ function renderTimeOffTaskSettings(destination) {
   return section;
 }
 
+function renderTimeOffNotificationSettings(destination) {
+  const section = document.createElement('details'); section.className = 'repository-time-off repository-time-off-notifications';
+  const heading = document.createElement('summary'); heading.textContent = 'Time off notifications';
+  const label = document.createElement('label'); label.className = 'repository-time-off-notification-toggle';
+  const enabled = document.createElement('input'); enabled.type = 'checkbox'; enabled.checked = true; enabled.disabled = true;
+  const text = document.createElement('span');
+  text.textContent = 'Notify me when teammates plan, change or cancel upcoming time off.';
+  label.append(enabled, text);
+  const help = document.createElement('p'); help.className = 'help';
+  help.textContent = 'Notifications are delivered through GitHub. Your preference is saved in your personal branch of this repository.';
+  const feedback = document.createElement('p'); feedback.className = 'form-feedback'; feedback.setAttribute('role', 'status');
+  section.append(heading, label, help, feedback);
+  let sha = null, saved = true, loaded = false, busy = false;
+  const status = (message, error = false) => {
+    feedback.textContent = message;
+    feedback.className = error ? 'form-feedback error' : 'form-feedback';
+  };
+  const display = result => {
+    sha = result.sha; saved = result.enabled; enabled.checked = saved; loaded = true;
+    status(result.failedCount ? 'Some time off notifications could not be sent. ' + result.lastError : '', Boolean(result.failedCount));
+  };
+  section.addEventListener('toggle', async () => {
+    if (!section.open || busy) return;
+    busy = true; enabled.disabled = true; status('Loading notification preference…');
+    try {
+      display(await send({ type: 'GET_TIME_OFF_NOTIFICATION_PREFERENCE', destinationId: destination.id }));
+    } catch (error) {
+      loaded = false; status(error.message || 'Could not load notification preference.', true);
+    } finally { busy = false; enabled.disabled = !loaded; }
+  });
+  enabled.addEventListener('change', async () => {
+    if (!loaded || busy) return;
+    busy = true; enabled.disabled = true; status('Saving…');
+    try {
+      display(await send({ type: 'SAVE_TIME_OFF_NOTIFICATION_PREFERENCE',
+        destinationId: destination.id, enabled: enabled.checked, expectedSha: sha }));
+      if (!feedback.textContent) status('Saved.');
+    } catch (error) {
+      enabled.checked = saved; loaded = false;
+      status((error.message || 'Could not save notification preference.') + ' Close and reopen this section to reload.', true);
+    } finally { busy = false; enabled.disabled = !loaded; }
+  });
+  return section;
+}
+
 function renderDestinationCard(destination, isDefault) {
   const article = document.createElement('details'); article.className = 'time-repository'; article.dataset.destinationId = destination.id;
   const header = document.createElement('summary'); header.className = 'repository-card-heading';
@@ -883,6 +928,7 @@ function renderDestinationCard(destination, isDefault) {
   how.append(howTitle, howText); team.append(how);
   article.append(team);
   article.append(renderTimeOffTaskSettings(destination));
+  if (destination.initialized !== false) article.append(renderTimeOffNotificationSettings(destination));
   const removalPanel = renderRemoval(article, destination);
   remove.addEventListener('click', () => { removalPanel.hidden = false; removalPanel.focus?.(); });
   return article;

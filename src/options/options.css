@@ -175,3 +175,7 @@ select{appearance:none;padding-right:32px;background-image:url("data:image/svg+x
 .repository-time-off-picker>.help{margin:6px 0}
 @media(max-width:450px){.repository-time-off-search{flex-wrap:wrap}.repository-time-off-add{width:100%}}
 .repository-time-off .form-feedback{margin:8px 0}
+
+.repository-time-off-notification-toggle{display:flex;align-items:flex-start;gap:8px;margin:12px 0 0;cursor:pointer}
+.repository-time-off-notification-toggle input[type="checkbox"]{flex:none;width:auto;height:auto;margin:3px 0 0}
+.repository-time-off-notification-toggle span{min-width:0;line-height:20px}

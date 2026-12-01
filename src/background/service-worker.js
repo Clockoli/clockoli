@@ -35,6 +35,8 @@ import { ConfigurationService } from '../services/configuration.js';
 import { annotateDestinationRecord, loadDestinationRecords, mergeDestinationRecords, mergeDestinationTaskSummaries, ReportService, withoutInternalMetadata } from '../services/reports.js';
 import { ExchangeRateService } from '../services/exchange-rates.js';
 import { readTimeOffSettings, saveTimeOffSettings } from '../services/time-off-settings.js';
+import { assertOwnNotificationBranch, readTimeOffNotificationPreference, saveTimeOffNotificationPreference,
+  flushTimeOffNotifications } from '../services/time-off-notifications.js';
 import { teamTimeOffCacheScope, readCachedTeamTimeOff, saveCachedTeamTimeOff,
   invalidateCachedTeamTimeOff, getTeamTimeOffCacheRevision } from '../services/time-off-year-cache.js';
 import { TaskMetadataService } from '../services/task-metadata.js';
@@ -1485,6 +1487,26 @@ async function handle(message, sender) {
     return { ...result, onboardingState: await onboardingState() };
   }
   if (message.type === 'CHECK_REPOSITORY_ACCESS') return checkCurrentRepositoryAccess(message.destinationId || message.payload?.destinationId || null);
+  if (message.type === 'GET_TIME_OFF_NOTIFICATION_PREFERENCE' || message.type === 'SAVE_TIME_OFF_NOTIFICATION_PREFERENCE') {
+    if (sender?.url !== chrome.runtime.getURL('src/options/options.html')) throw new Error('Notification preferences require Settings.');
+    const saving = message.type === 'SAVE_TIME_OFF_NOTIFICATION_PREFERENCE';
+    if (Object.keys(message).sort().join(',') !== (saving ? 'destinationId,enabled,expectedSha,type' : 'destinationId,type')
+        || typeof message.destinationId !== 'string') throw new Error('Invalid notification preference request.');
+    const destinationId = await requireConfiguredDestinationId(store, message.destinationId);
+    const snapshot = await configuredSnapshot({ destinationId, localOnly: true });
+    if (!snapshot.config || !snapshot.auth) throw new Error('Time repository is unavailable.');
+    const github = githubForConfig(snapshot.config);
+    const result = saving
+      ? await saveTimeOffNotificationPreference(github, message.enabled, message.expectedSha)
+      : await (async () => {
+        await assertOwnNotificationBranch(github);
+        return readTimeOffNotificationPreference(github);
+      })();
+    const local = await store.destinationStore(destinationId).getState();
+    const failed = (local.timeOffNotifications ?? []).filter(item => item.status === 'failed');
+    return { enabled: result.enabled, sha: result.sha,
+      failedCount: failed.length, lastError: failed.at(-1)?.error || '' };
+  }
   if (message.type === 'GET_TIME_OFF_SETTINGS' || message.type === 'SAVE_TIME_OFF_SETTINGS') {
     if (sender?.url !== chrome.runtime.getURL('src/options/options.html')) throw new Error('Time off settings require Settings.');
     if (!message.destinationId || typeof message.destinationId !== 'string') throw new Error('Select a time repository.');
@@ -2439,8 +2461,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'LOCAL_PREFERENCES_CHANGED' || message?.type === 'TOOLBAR_CONTEXT_UPDATED') return undefined;
   const reportReadOnly = ['LOAD_REPORT', 'LOAD_MY_TIME_OFF', 'LOAD_TEAM_TIME_OFF', 'LOAD_TASK_PARTICIPANTS', 'CANCEL_REPORT', 'GET_EXCHANGE_RATES'].includes(message?.type);
   const localStateRead = ['GET_STATE', 'GET_PAGE_STATE'].includes(message?.type) && !message?.refresh;
-  const readOnly = reportReadOnly || localStateRead || ['GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS', 'GET_TIME_OFF_SETTINGS', 'CHECK_TIME_OFF_TASK'].includes(message?.type);
-  const changesConfiguration = ['SAVE_CONFIG', 'UPDATE_DISPLAY_PREFERENCES', 'IMPORT_SETTINGS', 'EXPORT_FULL_LOCAL_BACKUP', 'IMPORT_FULL_LOCAL_BACKUP', 'RESET_FULL_LOCAL_DATA', 'CLEAR_LOCAL_CACHE', 'CHECK_REPOSITORY_ACCESS', 'SELECT_REPOSITORY', 'SET_DEFAULT_DESTINATION', 'REMOVE_DESTINATION', 'DISCONNECT_GITHUB_APP', 'CLEAR_LOCAL_CONFIGURATION', 'INVITE_REPOSITORY_USER', 'SAVE_TIME_OFF_SETTINGS'].includes(message?.type);
+  const readOnly = reportReadOnly || localStateRead || ['GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS', 'GET_TIME_OFF_SETTINGS', 'GET_TIME_OFF_NOTIFICATION_PREFERENCE', 'CHECK_TIME_OFF_TASK'].includes(message?.type);
+  const changesConfiguration = ['SAVE_CONFIG', 'UPDATE_DISPLAY_PREFERENCES', 'IMPORT_SETTINGS', 'EXPORT_FULL_LOCAL_BACKUP', 'IMPORT_FULL_LOCAL_BACKUP', 'RESET_FULL_LOCAL_DATA', 'CLEAR_LOCAL_CACHE', 'CHECK_REPOSITORY_ACCESS', 'SELECT_REPOSITORY', 'SET_DEFAULT_DESTINATION', 'REMOVE_DESTINATION', 'DISCONNECT_GITHUB_APP', 'CLEAR_LOCAL_CONFIGURATION', 'INVITE_REPOSITORY_USER', 'SAVE_TIME_OFF_SETTINGS', 'SAVE_TIME_OFF_NOTIFICATION_PREFERENCE'].includes(message?.type);
   let operation;
   if (changesConfiguration) {
     try {
@@ -2468,6 +2490,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 let pendingSync = null;
+let pendingTimeOffNotifications = null;
 let pendingSyncFollowupRequested = false;
 let pendingPull = null;
 let pendingSyncWakeTimer = null;
@@ -2592,6 +2615,32 @@ async function refreshTaskSearchAfterSync({ retry = false } = {}) {
     // A subsequent alarm or search miss can retry without blocking Git sync.
   }
 }
+function flushTimeOffNotificationsNow() {
+  if (globalThis.clockoliLocalDataTransitioning) return Promise.resolve();
+  if (pendingTimeOffNotifications) return pendingTimeOffNotifications;
+  pendingTimeOffNotifications = (async () => {
+    const tracking = await store.getTrackingSnapshot();
+    for (const [destinationId, entry] of Object.entries(tracking.destinationStates?.entries ?? {})) {
+      if (!(entry.timeOffNotifications ?? []).some(item => item.status !== 'failed'
+          && (item.nextAttemptAt ?? 0) <= Date.now())) continue;
+      try {
+        const snapshot = await configuredSnapshot({ destinationId, localOnly: true });
+        if (!snapshot.auth || !snapshot.config) continue;
+        const canSend = async () => {
+          if (globalThis.clockoliLocalDataTransitioning) return false;
+          const current = await configuredSnapshot({ destinationId, localOnly: true });
+          return Boolean(current.auth && current.config && current.generation === snapshot.generation
+            && current.authGeneration === snapshot.authGeneration
+            && current.config.repoId === snapshot.config.repoId && current.config.branch === snapshot.config.branch);
+        };
+        await flushTimeOffNotifications({ github: githubForConfig(snapshot.config),
+          store: store.destinationStore(destinationId), canSend });
+      } catch { /* Notification delivery must never block or roll back time off. */ }
+    }
+  })().finally(() => { pendingTimeOffNotifications = null; });
+  return pendingTimeOffNotifications;
+}
+
 function syncPendingNow() {
   if (globalThis.clockoliLocalDataTransitioning) return Promise.resolve();
   if (pendingSync) return pendingSync;
@@ -2632,6 +2681,7 @@ function syncPendingNow() {
     if (syncError) throw syncError;
   }).finally(() => {
     pendingSync = null;
+    void flushTimeOffNotificationsNow().catch(() => {});
     // A 15-second wakeup may have fired while a previous GitHub write was
     // still running. Do not drop the new local edit until the minute alarm.
     if (pendingSyncFollowupRequested) {
@@ -2654,7 +2704,10 @@ function requestPendingSync() {
 function scheduleSync() {
   const alarm = scheduleSyncAlarm('sync-pending', { periodInMinutes: 1 });
   void scheduleSyncAlarm('clockify-migration-resume', { periodInMinutes: 1 });
-  void store.migrateLegacyPatAuth().then(() => requestPendingSync()).catch(() => {});
+  void store.migrateLegacyPatAuth().then(() => {
+    requestPendingSync();
+    void flushTimeOffNotificationsNow().catch(() => {});
+  }).catch(() => {});
   void pullRemoteNow().catch(() => {});
   void resumeClockifyMigration().catch(() => {});
   return alarm;
