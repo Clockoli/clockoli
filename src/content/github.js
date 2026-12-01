@@ -2537,13 +2537,15 @@
         syncIssuesSignature = null; renderSyncIssues();
       }));
     }
-    const technical = el('details', undefined, 'sync-conflict-technical');
-    technical.append(el('summary', 'Technical details'),
-      el('p', `Operation: ${safeQueueDetail(item.operation || 'unknown')} · `
-        + `Stage: ${safeQueueDetail(item.stage || 'unknown')} · `
-        + `Reason: ${safeQueueDetail(item.conflictReason || 'not provided')}`, 'muted'));
-    if (item.lastError) technical.append(el('p', `Last sync error: ${safeQueueDetail(item.lastError)}`, 'muted'));
-    pair.append(technical);
+    if (pageState.showQueueDiagnostics === true) {
+      const technical = el('details', undefined, 'sync-conflict-technical');
+      technical.append(el('summary', 'Technical details'),
+        el('p', `Operation: ${safeQueueDetail(item.operation || 'unknown')} · `
+          + `Stage: ${safeQueueDetail(item.stage || 'unknown')} · `
+          + `Reason: ${safeQueueDetail(item.conflictReason || 'not provided')}`, 'muted'));
+      if (item.lastError) technical.append(el('p', `Last sync error: ${safeQueueDetail(item.lastError)}`, 'muted'));
+      pair.append(technical);
+    }
     box.append(pair);
     return true;
   }
@@ -2826,6 +2828,14 @@
       const body = el('div', undefined, 'planned-pto-list-body');
       appendGroups(body, planned);
       details.append(summary, body);
+      // A native toggle event is asynchronous. Search and refresh may
+      // replace this DOM node before it fires, so remember explicit user
+      // toggles synchronously (including keyboard activation).
+      summary.addEventListener('click', event => {
+        event.preventDefault();
+        plannedPtoListOpen = !details.open;
+        details.open = plannedPtoListOpen;
+      });
       details.addEventListener('toggle', () => {
         if (details.isConnected && plannedPtoListWeek === week) plannedPtoListOpen = details.open;
       });

@@ -2626,26 +2626,31 @@ function flushTimeOffNotificationsNow() {
       try {
         const snapshot = await configuredSnapshot({ destinationId, localOnly: true });
         if (!snapshot.auth || !snapshot.config) continue;
+        const accountId = snapshot.auth.githubUserId;
+        // GitHub App access tokens rotate normally. The stable user ID and
+        // configuration generation, rather than the token generation, pin
+        // the delivery to its original account and repository.
+        const sameAccount = auth => auth?.mode === snapshot.auth.mode
+          && (Number.isSafeInteger(accountId) && accountId > 0
+            ? auth.githubUserId === accountId : auth.accessToken === snapshot.auth.accessToken);
         const canSend = async () => {
           if (globalThis.clockoliLocalDataTransitioning) return false;
           const current = await configuredSnapshot({ destinationId, localOnly: true });
-          return Boolean(current.auth && current.config && current.generation === snapshot.generation
-            && current.authGeneration === snapshot.authGeneration
+          return Boolean(current.config && sameAccount(current.auth) && current.generation === snapshot.generation
             && current.config.repoId === snapshot.config.repoId && current.config.branch === snapshot.config.branch);
         };
         const github = githubForConfig(snapshot.config);
-        const accountId = snapshot.auth.githubUserId;
+        const scopeChanged = () => Object.assign(new Error('GitHub account or time repository changed.'),
+          { code: 'notification_scope_changed' });
         github.credentialProvider = {
           getAccessToken: async options => {
-            const before = await store.getAuthSnapshot();
-            if (globalThis.clockoliLocalDataTransitioning || before.auth?.githubUserId !== accountId
-                || before.authGeneration !== snapshot.authGeneration) throw new Error('GitHub account changed.');
+            if (!(await canSend())) throw scopeChanged();
             const token = await currentCredentialProvider.getAccessToken(options);
             const after = await store.getAuthSnapshot();
-            // The token may have rotated, but it must still be the token of
-            // the same pinned account and live auth generation.
-            if (globalThis.clockoliLocalDataTransitioning || after.auth?.githubUserId !== accountId
-                || after.auth?.accessToken !== token) throw new Error('GitHub account changed.');
+            if (globalThis.clockoliLocalDataTransitioning || !sameAccount(after.auth)
+                || after.configurationGeneration !== snapshot.generation || after.auth?.accessToken !== token) {
+              throw scopeChanged();
+            }
             return token;
           },
         };

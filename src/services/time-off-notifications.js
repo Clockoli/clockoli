@@ -347,7 +347,8 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
           continue;
         }
       } catch (error) {
-        if (error?.code === 'rate_limit' || error?.status === 429 || error?.status === 401) {
+        if (error?.code === 'notification_scope_changed' || error?.code === 'rate_limit'
+            || error?.status === 429 || error?.status === 401) {
           // A definite HTTP rejection did not create a comment.
           await transition(item => ({ ...item, status: 'ready',
             attempts: (item.attempts ?? 0) + 1, nextAttemptAt: retryAt(error, 0, now()) }));
