@@ -4,7 +4,8 @@ import { parseBulkTimeText } from '../domain/bulk-time.js';
 import { findTimeOffStart, normalizeTimeOffChange, timeOffGroupId, timeOffStartInstant, timeOffWallClock } from '../domain/time-off.js';
 import { applyTaskIndexChanges, parseTaskIndex, serializeTaskIndex, TASK_INDEX_PATH } from '../domain/task-index.js';
 import { createUlid } from '../domain/ulid.js';
-import { makeTimeOffNotification, timeOffNotificationContent } from './time-off-notifications.js';
+import { makeTimeOffNotification, timeOffNotificationContent, registerTimeOffNotification,
+  confirmTimeOffNotification } from './time-off-notifications.js';
 import { entryDateParts, entryDateValue, localDateParts, normalizeStoredTaskIdentity, normalizeTaskUrl, parseGitHubTaskUrl, taskUrlOf, validateEntryId, validatePathSegment } from '../domain/values.js';
 
 export class TrackerConflictError extends Error {
@@ -882,16 +883,6 @@ export class TrackerService {
             }
           }
           resolved.timeOffReplans = aliases.slice(-5000);
-          const notice = operation.timeOffNotification;
-          if (notice && /^[0-9a-f]{40}$/i.test(notice.commitSha || '')
-              && !(state.timeOffNotifications ?? []).some(item => item.id === notice.id)) {
-            const queue = state.timeOffNotifications ?? [];
-            // Keep failed delivery diagnostics bounded, without evicting
-            // any live notification. Move the notice in the same local
-            // transaction which acknowledges the time off write.
-            const failed = queue.filter(item => item.status === 'failed').slice(-19);
-            resolved.timeOffNotifications = [...failed, ...queue.filter(item => item.status !== 'failed'), notice];
-          }
         }
       }
       return { ...resolved, pendingWrites };
@@ -1235,13 +1226,52 @@ export class TrackerService {
     return indexFile;
   }
 
-  async updateCompletedRecords(changes, message, { remove = [], add = [], guards = [], expectedHeadSha = null, indexFile = null, beforePublish = null } = {}) {
+  async updateCompletedRecords(changes, message, { remove = [], add = [], guards = [], expectedHeadSha = null,
+    indexFile = null, notifyTimeOff = false, timeOffOperation = null } = {}) {
     indexFile ||= await this.readTaskIndex();
     const index = applyTaskIndexChanges(indexFile.index, { remove, add });
-    return this.github.updateTextsAtomic([
+    let notice = null, registered = false;
+    const now = this.clock();
+    // Only explicit additions, edits and deletions can announce availability.
+    // Normal historical work and administrative metadata repairs never make
+    // extra notification requests.
+    if (notifyTimeOff && [...remove, ...add].some(entry => Date.parse(entry.endedAt) > now.getTime())) {
+      try {
+        const actorMatch = /^github:(\d+)$/.exec(this.actor.id);
+        const ownerId = actorMatch ? Number(actorMatch[1]) : null;
+        if (ownerId && this.github.branch === 'clockoli/users/' + ownerId) {
+          let before = remove, after = add;
+          if (!timeOffOperation) {
+            // The generic Add/Edit/Delete paths also support future time off.
+            // Respect the same configured tasks as the Time off calendar.
+            const { config } = await this.timeOffSettings?.({ fresh: true }) ?? {};
+            const tasks = config?.taskUrls ?? [];
+            before = remove.filter(entry => tasks.includes(taskUrlOf(entry)));
+            after = add.filter(entry => tasks.includes(taskUrlOf(entry)));
+          }
+          notice = makeTimeOffNotification(timeOffOperation ?? this.currentQueueOperation
+            ?? { id: createUlid(now.getTime()) }, before, after, now, ownerId);
+          if (notice) message = timeOffNotificationContent(notice).message;
+        }
+      } catch {
+        // Notification preparation must never prevent a valid time write.
+        notice = null;
+      }
+    }
+    const result = await this.github.updateTextsAtomic([
       ...changes,
       { path: TASK_INDEX_PATH, sha: indexFile.sha, text: serializeTaskIndex(index) },
-    ], message, { guards, expectedHeadSha, ...(beforePublish ? { beforePublish } : {}) });
+    ], message, { guards, expectedHeadSha, ...(notice ? { beforePublish: async commitSha => {
+      try { registered = await registerTimeOffNotification(this.github, this.store, notice, commitSha); }
+      catch { /* Time off remains the primary operation. */ }
+    } } : {}) });
+    if (notice && result.commitSha) {
+      try {
+        if (!registered) await registerTimeOffNotification(this.github, this.store, notice, result.commitSha);
+        await confirmTimeOffNotification(this.store, notice.id, result.commitSha);
+      } catch { /* A persisted candidate is recovered by the delivery worker. */ }
+    }
+    return result;
   }
 
   async activeStateFor(operation) {
@@ -1699,6 +1729,7 @@ export class TrackerService {
       // even when several queued operations belong to the same repository.
       if (!(await canSync())) break;
       const attemptStartedAt = Date.now();
+      this.currentQueueOperation = operation;
       this.currentQueueDiagnostic = event => {
         appendQueueDiagnostic(operation, `GitHub ${event.method} ${event.path}: ${event.status} in ${event.durationMs}ms.`);
       };
@@ -1888,8 +1919,11 @@ export class TrackerService {
           const startIndex = queue.findIndex(item => item.id === operation.id);
           const batch = [];
           const targets = new Set();
+          const mayChangeFuture = candidate => [candidate.request?.original?.endedAt,
+            candidate.request?.edits?.endedAt, candidate.request?.edits?.startedAt]
+            .some(value => Date.parse(value) > this.clock().getTime());
           for (const candidate of queue.slice(startIndex)) {
-            if (candidate.operation !== 'editEntry' || candidate.status === 'conflict'
+            if (mayChangeFuture(candidate) || candidate.operation !== 'editEntry' || candidate.status === 'conflict'
                 || !candidate.request?.original?.id || !candidate.request.path
                 || (blockedOperations.length && !independentCompletedWrite(candidate, blockedOperations))) break;
             const key = candidate.request.path + '\\u0000' + candidate.request.original.id;
@@ -2155,6 +2189,7 @@ export class TrackerService {
         const elapsedMs = Math.max(0, Date.now() - attemptStartedAt);
         appendQueueDiagnostic(operation, `Sync attempt finished in ${elapsedMs}ms.`);
         this.currentQueueDiagnostic = null;
+        this.currentQueueOperation = null;
       }
     }
     if (await this.reconcileCancelledTimeOffCreations(canSync)) {
@@ -4077,7 +4112,7 @@ export class TrackerService {
         const { blobShas } = await this.updateCompletedRecords([
           { path: source.path, sha: source.sha, text: serializeMonthlyRecords(entries) },
         ], `time: edit ${this.user} ${source.month}`, {
-          remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile,
+          remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true,
         });
         const saved = parseMonthlyRecords(serializeMonthlyRecords(entries), { user: this.user, month: source.month, path, sha: blobShas[path] });
         if (updateCache) {
@@ -4098,7 +4133,7 @@ export class TrackerService {
         { path: destination.path, sha: destination.sha, text: serializeMonthlyRecords(destinationEntries) },
       ];
       const result = await this.updateCompletedRecords(changes, `time: move edited entry ${this.user}`, {
-        remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile,
+        remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true,
       });
       const savedSource = parseMonthlyRecords(serializeMonthlyRecords(sourceEntries), { user: this.user, month: source.month, path: source.path, sha: result.blobShas[source.path] ?? null });
       const savedDestination = parseMonthlyRecords(serializeMonthlyRecords(destinationEntries), { user: this.user, month: destination.month, path: destination.path, sha: result.blobShas[destination.path] });
@@ -4209,7 +4244,7 @@ export class TrackerService {
     try {
       const changes = touched.map(file => ({ path: file.path, sha: file.sha, text: serializeMonthlyRecords(file.entries) || null }));
       const { blobShas } = await this.updateCompletedRecords(changes, `time: edit linked entries ${this.user}`, {
-        remove: requests.map(request => request.originalEntry), add: updated, guards, expectedHeadSha: overlap?.headSha ?? null, indexFile,
+        remove: requests.map(request => request.originalEntry), add: updated, guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true,
       });
       const savedByPath = new Map(touched.map(file => [file.path, parseMonthlyRecords(serializeMonthlyRecords(file.entries), {
         user: this.user, month: file.month, path: file.path, sha: blobShas[file.path] ?? null,
@@ -4629,30 +4664,13 @@ export class TrackerService {
         .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
       return { path, sha: file.sha, text: serializeMonthlyRecords(updated) || null };
     });
-    // Only the owner of a marked personal branch can send notices. Do not
-    // notify for legacy branches or for a restored foreign storage identity.
-    // The delivery worker independently checks the authenticated account.
-    const actorMatch = /^github:(\d+)$/.exec(this.actor.id);
-    const ownerId = actorMatch ? Number(actorMatch[1]) : null;
-    const notice = this.github.branch === 'clockoli/users/' + ownerId
-      ? makeTimeOffNotification(operation, originals, proposed, this.clock(), ownerId) : null;
-    if (!notice) delete operation.timeOffNotification;
-    const commitMessage = notice ? timeOffNotificationContent(notice).message
-      : 'time off: update ' + this.user + ' ' + operation.groupId;
     try {
-      const { blobShas } = await this.updateCompletedRecords(changes, commitMessage, {
+      const { blobShas } = await this.updateCompletedRecords(changes,
+        'time off: update ' + this.user + ' ' + operation.groupId, {
           remove: originals, add: proposed,
           guards: [...files.values()].filter(file => !touched.has(file.path))
             .map(file => ({ path: file.path, sha: file.sha })),
-          expectedHeadSha: overlap.headSha,
-          ...(notice ? { beforePublish: async commitSha => {
-            operation.timeOffNotification = { ...notice, commitSha };
-            const stored = await this.persistQueueOperation(operation);
-            if (!stored.pendingWrites?.some(item => item.id === operation.id
-                && item.timeOffNotification?.commitSha === commitSha)) {
-              throw new Error('Time off operation changed before publication.');
-            }
-          } } : {}),
+          expectedHeadSha: overlap.headSha, notifyTimeOff: true, timeOffOperation: operation,
         });
       const saved = [];
       for (const change of changes) {
@@ -4784,7 +4802,7 @@ export class TrackerService {
     parseMonthlyRecords(text, { user: this.user, month: file.month, path });
     try {
       const { blobShas } = await this.updateCompletedRecords([{ path, sha: file.sha, text }], `time: add ${this.user}`, {
-        add: [entry], guards: [
+        add: [entry], notifyTimeOff: true, guards: [
           ...files.filter(item => item.path !== path).map(item => ({ path: item.path, sha: item.sha })),
           { path: activeRecordPath(this.user), sha: active?._sha ?? null },
         ], expectedHeadSha: headSha, ...(indexFile ? { indexFile } : {}),
@@ -5030,7 +5048,7 @@ export class TrackerService {
       const guards = [...files.values()].filter(file => !touchedPaths.has(file.path)).map(file => ({ path: file.path, sha: file.sha }));
       guards.push({ path: activeRecordPath(this.user), sha: activeTimer?._sha ?? null });
       const { blobShas } = await this.updateCompletedRecords(changes, `time: bulk add ${added.length} entries ${this.user}`, {
-        add: added, guards, expectedHeadSha: snapshot.headSha || null, ...(indexFile ? { indexFile } : {}),
+        add: added, guards, expectedHeadSha: snapshot.headSha || null, notifyTimeOff: true, ...(indexFile ? { indexFile } : {}),
       });
       const saved = staged.flatMap(({ file, entries }) => entries.map(entry => ({ ...entry, _sha: blobShas[file.path] })));
       if (updateCache) {
@@ -5053,7 +5071,7 @@ export class TrackerService {
     try {
       const { blobShas } = await this.updateCompletedRecords([
         { path: file.path, sha: file.sha, text: serializeMonthlyRecords(entries) || null },
-      ], `time: delete ${this.user} ${file.month}`, { remove: [file.entries[located]] });
+      ], `time: delete ${this.user} ${file.month}`, { remove: [file.entries[located]], notifyTimeOff: true });
       const saved = parseMonthlyRecords(serializeMonthlyRecords(entries), { user: this.user, month: file.month, path, sha: blobShas[path] ?? null });
       if (updateCache) {
         const state = await this.store.getState();
@@ -5097,7 +5115,7 @@ export class TrackerService {
     try {
       const changes = touched.map(file => ({ path: file.path, sha: file.sha, text: serializeMonthlyRecords(file.entries) || null }));
       const { blobShas } = await this.updateCompletedRecords(changes, `time: move boundary ${this.user}`, {
-        remove: originals, add: updated,
+        remove: originals, add: updated, notifyTimeOff: true,
       });
       const savedByPath = new Map(touched.map(file => [file.path, parseMonthlyRecords(serializeMonthlyRecords(file.entries), { user: this.user, month: file.month, path: file.path, sha: blobShas[file.path] ?? null })]));
       const replacements = [...savedByPath.values()].flat();

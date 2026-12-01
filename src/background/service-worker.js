@@ -2621,7 +2621,7 @@ function flushTimeOffNotificationsNow() {
   pendingTimeOffNotifications = (async () => {
     const tracking = await store.getTrackingSnapshot();
     for (const [destinationId, entry] of Object.entries(tracking.destinationStates?.entries ?? {})) {
-      if (!(entry.timeOffNotifications ?? []).some(item => item.status !== 'failed'
+      if (!(entry.timeOffNotifications ?? []).some(item => ['awaitCommit', 'ready', 'posting'].includes(item.status)
           && (item.nextAttemptAt ?? 0) <= Date.now())) continue;
       try {
         const snapshot = await configuredSnapshot({ destinationId, localOnly: true });
