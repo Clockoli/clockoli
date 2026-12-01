@@ -12,15 +12,15 @@ When you open it from an HTTP(S) page, the **From current page** banner lets you
 
 ## Browse weeks
 
-Use the arrows to move between weeks. The next-week arrow is disabled when the current week is displayed.
+Use the arrows to move between weeks. In **List**, you can browse future weeks to inspect planned time off; choose **Edit** on a time off entry to open [Time off](time-off.md) for changes. The next-week arrow remains disabled at the current week in Timeline and Calendar.
 
 Clockoli remembers your selected view. Switching between Timeline, Calendar, and List returns to the current week; navigating within a view keeps the week you chose.
 
 The summary shows:
 
 - **Today:** time tracked on the current local day, even if you are viewing a different week.
-- **Total tracked:** time in the selected week.
-- **Tasks worked on:** distinct tasks in that week.
+- **Total tracked:** work time in the selected week, excluding time off. Taken time off appears separately below this total when nonzero.
+- **Tasks worked on:** distinct work tasks in that week, excluding time off.
 
 Pending local changes appear in Activity before they reach GitHub. Reports uses committed GitHub data instead; see [Sync and offline work](sync.md).
 
@@ -63,11 +63,11 @@ If an edit is rejected, the original entry remains unchanged and Activity explai
 
 ## List
 
-List groups the selected week's entries by date and offers direct time editing, task links, descriptions, and start/stop actions.
+List groups the selected week's entries by date and offers direct time editing, task links, descriptions, and start/stop actions. Planned time off is grouped in a collapsed section above the ordinary history, with the number of days, the dates (consecutive days are combined into ranges), and total planned hours. Expand it to inspect the individual dates. Taken time off remains in the ordinary history, and search results show matching planned entries directly.
 
 ![Activity List with dated time entries and search](images/activity-list.png)
 
-Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Their hours still count toward tracked-time totals.
+Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Entries on configured time off tasks show a **Time off** badge (or **Planned time off** until their end time) and are always non-billable in reports. Use [Time off](time-off.md) to edit or cancel planned time off as a group. Taken time off hours are shown separately in the weekly summary.
 
 Edit an entry's Start or End directly, then select **Save time**. You can also edit its URL, title, description, and Non-billable status or select **Delete**. Some changes to adjacent entries are linked; see [Correct times inline](editing-time.md#correct-times-inline).
 
