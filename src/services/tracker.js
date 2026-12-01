@@ -2801,9 +2801,15 @@ export class TrackerService {
     const canConfirm = verified && (!dependent || Boolean(linkedStop)) && !sameTimer(remote, active);
     const pending = recoveryRecordFields(matched?.entry ?? linkedStop?.entry);
     const differs = Boolean(linkedStop && saved && !matched);
+    // Bind confirmation to user data, not retry counters, diagnostics or
+    // other background bookkeeping that may change while the dialog is open.
     const reviewedStop = lifecycle && (lifecycle.activeEdits.length || lifecycle.candidates.length > 1 || linkedStop.nextActive)
-      ? JSON.stringify({ pending, activeEdits: lifecycle.activeEdits, stop: linkedStop,
-        edits: lifecycle.candidates.at(-1).edits }) : JSON.stringify(pending);
+      ? JSON.stringify({ pending, activeEdits: lifecycle.activeEdits.map(edit => ({
+        id: edit.id, original: edit.original, startedAt: edit.startedAt,
+        description: edit.description, billable: edit.billable,
+      })), stop: recoveryRecordFields(linkedStop.entry), next: recoveryRecordFields(linkedStop.nextActive),
+      edits: lifecycle.candidates.at(-1).edits.map(edit => ({ id: edit.id, request: edit.request })) })
+      : JSON.stringify(pending);
     if (alreadySaved) return {
       kind: 'queued_start_recovery', id: operationId, remote: recoveryRecordFields(remote),
       alreadySaved: true, canComplete: false, preview: null, canConfirm, saved: recoveryRecordFields(saved),
@@ -4150,7 +4156,21 @@ export class TrackerService {
     const state = await this.store.getState();
     if (state.activeCache && !end) throw new Error(`A timer is already tracking ${taskLabel(state.activeCache)}`);
     if (state.pendingWrites?.length && !fixedId) throw new Error('Pending time writes must sync before adding time.');
-    const indexFile = /^https?:\/\//.test(canonical) ? null : await this.assertKnownImportedTask(canonical);
+    // A queued Add time can already have been committed before the local
+    // acknowledgement was persisted. Check the indexed ID before overlap
+    // scans, which are only needed for a new write, not an exact readback.
+    const queuedIndex = accepted ? await this.readTaskIndex() : null;
+    if (accepted && indexedTasksForRecord(queuedIndex, accepted.id).length) {
+      const history = await this.readRecoveryHistory({ targetId: accepted.id,
+        paths: [monthlyRecordsPath(this.user, accepted.entryDate)] });
+      const saved = this.verifiedSavedCompletion(accepted, { entries: history.entries }, history.index);
+      if (!saved || sameTimer(history.remote, accepted)) {
+        throw new TrackerConflictError('Previously saved Add time has changed on GitHub.', 'add_time_changed');
+      }
+      await this.assertRecoverySnapshotCurrent(history);
+      return { entry: saved, pending: false };
+    }
+    const indexFile = /^https?:\/\//.test(canonical) ? queuedIndex : await this.assertKnownImportedTask(canonical, queuedIndex);
     const active = fixedId ? await this.readRemoteActive() : await this.refreshActive();
     if (active && (!end || endMs > new Date(active.startedAt).getTime())) throw new Error('Added time would overlap the running timer.');
     const { files, headSha } = await this.readAddTimeOverlapFiles(originalDay, now,
