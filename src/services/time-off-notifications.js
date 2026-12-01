@@ -318,14 +318,14 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
     });
     return;
   }
-  for (const notice of live) {
+  for (const queued of live) {
     if (!(await canSend())) return;
     // Other code may have replaced an unpublished candidate after we took
-    // this snapshot. Re-read the actual head before advancing to the next
-    // item; never skip a live notice that is back in its retry window.
-    const current = (await store.getState()).timeOffNotifications?.find(liveNotice);
-    if (!current || current.id !== notice.id || current.commitSha !== notice.commitSha) return;
-    if ((current.nextAttemptAt ?? 0) > now() && current.expiresAt > now()) return;
+    // this snapshot. Re-read the actual head and its latest state before
+    // advancing; never skip a notice that is back in its retry window.
+    const notice = (await store.getState()).timeOffNotifications?.find(liveNotice);
+    if (!notice || notice.id !== queued.id || notice.commitSha !== queued.commitSha) return;
+    if ((notice.nextAttemptAt ?? 0) > now() && notice.expiresAt > now()) return;
     if (notice.ownerId !== identity.id) {
       await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha
         ? { ...item, status: 'failed', error: 'Notification belongs to another GitHub account.' } : undefined);
