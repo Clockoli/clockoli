@@ -5,7 +5,7 @@ import { findTimeOffStart, normalizeTimeOffChange, timeOffGroupId, timeOffStartI
 import { applyTaskIndexChanges, parseTaskIndex, serializeTaskIndex, TASK_INDEX_PATH } from '../domain/task-index.js';
 import { createUlid } from '../domain/ulid.js';
 import { makeTimeOffNotification, timeOffNotificationContent, registerTimeOffNotification,
-  confirmTimeOffNotification } from './time-off-notifications.js';
+  confirmTimeOffNotification, discardRejectedTimeOffNotification } from './time-off-notifications.js';
 import { entryDateParts, entryDateValue, localDateParts, normalizeStoredTaskIdentity, normalizeTaskUrl, parseGitHubTaskUrl, taskUrlOf, validateEntryId, validatePathSegment } from '../domain/values.js';
 
 export class TrackerConflictError extends Error {
@@ -1237,10 +1237,10 @@ export class TrackerService {
   }
 
   async updateCompletedRecords(changes, message, { remove = [], add = [], guards = [], expectedHeadSha = null,
-    indexFile = null, notifyTimeOff = false, timeOffOperation = null } = {}) {
+    indexFile = null, notifyTimeOff = false, timeOffOperation = null, verifiedTimeOffConfig = null } = {}) {
     indexFile ||= await this.readTaskIndex();
     const index = applyTaskIndexChanges(indexFile.index, { remove, add });
-    let notice = null, registered = false;
+    let notice = null, registered = false, candidateSha = null;
     const now = notifyTimeOff ? this.clock() : null;
     // Only explicit additions, edits and deletions can announce availability.
     // Normal historical work and administrative metadata repairs never make
@@ -1253,7 +1253,8 @@ export class TrackerService {
           if (!timeOffOperation) {
             // The generic Add/Edit/Delete paths also support future time off.
             // Respect the same configured tasks as the Time off calendar.
-            const { config } = await this.timeOffSettings?.({ fresh: true }) ?? {};
+            const config = verifiedTimeOffConfig
+              ?? (await this.timeOffSettings?.({ fresh: true }))?.config;
             const tasks = config?.taskUrls ?? [];
             before = remove.filter(entry => tasks.includes(taskUrlOf(entry)));
             after = add.filter(entry => tasks.includes(taskUrlOf(entry)));
@@ -1267,13 +1268,25 @@ export class TrackerService {
         notice = null;
       }
     }
-    const result = await this.github.updateTextsAtomic([
-      ...changes,
-      { path: TASK_INDEX_PATH, sha: indexFile.sha, text: serializeTaskIndex(index) },
-    ], message, { guards, expectedHeadSha, ...(notice ? { beforePublish: async commitSha => {
-      try { registered = await registerTimeOffNotification(this.github, this.store, notice, commitSha); }
-      catch { /* Time off remains the primary operation. */ }
-    } } : {}) });
+    let result;
+    try {
+      result = await this.github.updateTextsAtomic([
+        ...changes,
+        { path: TASK_INDEX_PATH, sha: indexFile.sha, text: serializeTaskIndex(index) },
+      ], message, { guards, expectedHeadSha, ...(notice ? { beforePublish: async commitSha => {
+        candidateSha = commitSha;
+        try { registered = await registerTimeOffNotification(this.github, this.store, notice, commitSha); }
+        catch { /* Time off remains the primary operation. */ }
+      } } : {}) });
+    } catch (error) {
+      // Only a candidate registered by this attempt is ours to discard.
+      // Keep ambiguous network failures for verification on the branch.
+      if (notice && registered && candidateSha) {
+        try { await discardRejectedTimeOffNotification(this.store, notice.id, candidateSha, error); }
+        catch { /* Preserve the original storage error. */ }
+      }
+      throw error;
+    }
     if (notice && result.commitSha) {
       try {
         if (!registered) await registerTimeOffNotification(this.github, this.store, notice, result.commitSha);
@@ -4109,7 +4122,8 @@ export class TrackerService {
     const normalized = { ...edits, ...(taskUrl ? { taskUrl } : {}) };
     const updated = applyEntryEdits(source.entries[position], normalized, editClock(this.clock, source.entries[position]));
     const timeChanged = updated.startedAt !== source.entries[position].startedAt || updated.endedAt !== source.entries[position].endedAt;
-    if (Date.parse(updated.endedAt) > this.clock().getTime()) await this.verifyPlannedTimeOff([updated]);
+    const verifiedTimeOffConfig = Date.parse(updated.endedAt) > this.clock().getTime()
+      ? await this.verifyPlannedTimeOff([updated]) : null;
     const active = timeChanged ? await this.readRemoteActive() : null;
     if (timeChanged) assertNoActiveOverlap([updated], active);
     const guards = timeChanged ? [{ path: activeRecordPath(this.user), sha: active?._sha ?? null }] : [];
@@ -4132,7 +4146,7 @@ export class TrackerService {
         const { blobShas } = await this.updateCompletedRecords([
           { path: source.path, sha: source.sha, text: serializeMonthlyRecords(entries) },
         ], `time: edit ${this.user} ${source.month}`, {
-          remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true,
+          remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true, verifiedTimeOffConfig,
         });
         const saved = parseMonthlyRecords(serializeMonthlyRecords(entries), { user: this.user, month: source.month, path, sha: blobShas[path] });
         if (updateCache) {
@@ -4153,7 +4167,7 @@ export class TrackerService {
         { path: destination.path, sha: destination.sha, text: serializeMonthlyRecords(destinationEntries) },
       ];
       const result = await this.updateCompletedRecords(changes, `time: move edited entry ${this.user}`, {
-        remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true,
+        remove: [source.entries[position]], add: [updated], guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true, verifiedTimeOffConfig,
       });
       const savedSource = parseMonthlyRecords(serializeMonthlyRecords(sourceEntries), { user: this.user, month: source.month, path: source.path, sha: result.blobShas[source.path] ?? null });
       const savedDestination = parseMonthlyRecords(serializeMonthlyRecords(destinationEntries), { user: this.user, month: destination.month, path: destination.path, sha: result.blobShas[destination.path] });
@@ -4231,7 +4245,7 @@ export class TrackerService {
       entry.entryDate = startDate(entry);
       updated.push(entry);
     }
-    await this.verifyPlannedTimeOff(updated.filter(entry => Date.parse(entry.endedAt) > this.clock().getTime()));
+    const verifiedTimeOffConfig = await this.verifyPlannedTimeOff(updated.filter(entry => Date.parse(entry.endedAt) > this.clock().getTime()));
     const changedTimes = updated.filter((entry, index) => entry.startedAt !== requests[index].originalEntry.startedAt
       || entry.endedAt !== requests[index].originalEntry.endedAt);
     const active = changedTimes.length ? await this.readRemoteActive() : null;
@@ -4264,7 +4278,7 @@ export class TrackerService {
     try {
       const changes = touched.map(file => ({ path: file.path, sha: file.sha, text: serializeMonthlyRecords(file.entries) || null }));
       const { blobShas } = await this.updateCompletedRecords(changes, `time: edit linked entries ${this.user}`, {
-        remove: requests.map(request => request.originalEntry), add: updated, guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true,
+        remove: requests.map(request => request.originalEntry), add: updated, guards, expectedHeadSha: overlap?.headSha ?? null, indexFile, notifyTimeOff: true, verifiedTimeOffConfig,
       });
       const savedByPath = new Map(touched.map(file => [file.path, parseMonthlyRecords(serializeMonthlyRecords(file.entries), {
         user: this.user, month: file.month, path: file.path, sha: blobShas[file.path] ?? null,
@@ -4816,13 +4830,14 @@ export class TrackerService {
       }
       return { entry: previouslySaved, pending: false };
     }
-    if (endMs > (queuedAt ? Date.parse(queuedAt) : now.getTime())) await this.verifyPlannedTimeOff([entry]);
+    const verifiedTimeOffConfig = endMs > (queuedAt ? Date.parse(queuedAt) : now.getTime())
+      ? await this.verifyPlannedTimeOff([entry]) : null;
     const entries = [...file.entries, entry].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt));
     const text = serializeMonthlyRecords(entries);
     parseMonthlyRecords(text, { user: this.user, month: file.month, path });
     try {
       const { blobShas } = await this.updateCompletedRecords([{ path, sha: file.sha, text }], `time: add ${this.user}`, {
-        add: [entry], notifyTimeOff: true, guards: [
+        add: [entry], notifyTimeOff: true, verifiedTimeOffConfig, guards: [
           ...files.filter(item => item.path !== path).map(item => ({ path: item.path, sha: item.sha })),
           { path: activeRecordPath(this.user), sha: active?._sha ?? null },
         ], expectedHeadSha: headSha, ...(indexFile ? { indexFile } : {}),
@@ -5049,7 +5064,7 @@ export class TrackerService {
     const added = this.planBulkRows(requested, files, activeTimer, ids, acceptedEntries,
       { replanAccepted: Boolean(ids && onRelocated) });
     const acceptedAt = queuedAt ? Date.parse(queuedAt) : this.clock().getTime();
-    await this.verifyPlannedTimeOff(added.filter(entry => Date.parse(entry.endedAt) > acceptedAt));
+    const verifiedTimeOffConfig = await this.verifyPlannedTimeOff(added.filter(entry => Date.parse(entry.endedAt) > acceptedAt));
     if (ids && onRelocated && added.some((entry, index) =>
       entry.startedAt !== acceptedEntries[index].startedAt || entry.endedAt !== acceptedEntries[index].endedAt)) {
       // Persist the revised accepted instants before the guarded GitHub write.
@@ -5068,7 +5083,7 @@ export class TrackerService {
       const guards = [...files.values()].filter(file => !touchedPaths.has(file.path)).map(file => ({ path: file.path, sha: file.sha }));
       guards.push({ path: activeRecordPath(this.user), sha: activeTimer?._sha ?? null });
       const { blobShas } = await this.updateCompletedRecords(changes, `time: bulk add ${added.length} entries ${this.user}`, {
-        add: added, guards, expectedHeadSha: snapshot.headSha || null, notifyTimeOff: true, ...(indexFile ? { indexFile } : {}),
+        add: added, guards, expectedHeadSha: snapshot.headSha || null, notifyTimeOff: true, verifiedTimeOffConfig, ...(indexFile ? { indexFile } : {}),
       });
       const saved = staged.flatMap(({ file, entries }) => entries.map(entry => ({ ...entry, _sha: blobShas[file.path] })));
       if (updateCache) {

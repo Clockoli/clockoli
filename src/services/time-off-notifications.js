@@ -49,7 +49,16 @@ export function createTimeOffNotificationScope({ snapshot, readAuth, credentialP
   return { canSend, credentialProvider: {
     getAccessToken: async options => {
       if (!(await canSend())) throw scopeChanged();
-      const token = await credentialProvider.getAccessToken(options);
+      let token;
+      try { token = await credentialProvider.getAccessToken(options); }
+      catch (error) {
+        // GitHubClient obtains credentials before fetch (or after a definite
+        // 401). The comment request cannot have succeeded in either case.
+        throw Object.assign(new Error('GitHub credentials are temporarily unavailable.'), {
+          code: 'notification_credentials_unavailable',
+          ...(Number.isFinite(error?.retryAt) ? { retryAt: error.retryAt } : {}),
+        });
+      }
       const current = await readAuth();
       if (isTransitioning() || !sameScope(current) || current.auth?.accessToken !== token) throw scopeChanged();
       return token;
@@ -213,19 +222,25 @@ export async function timeOffNotificationRecipients(github, ownerId) {
   return [...new Set(recipients)].sort();
 }
 
-async function publishedNotificationCommit(github, notice) {
-  if (!SHA.test(notice.commitSha || '')) return false;
+async function notificationPublicationState(github, notice) {
+  if (!SHA.test(notice.commitSha || '')) return 'invalid';
   const prefix = base(github);
   let commit;
   try { commit = await github.request(prefix + '/git/commits/' + notice.commitSha); }
-  catch (error) { if (missing(error)) return false; throw error; }
-  if (commit?.sha !== notice.commitSha || !String(commit.message || '').split('\n').includes(trailer(notice.id))) return false;
+  catch (error) { if (missing(error)) return 'unconfirmed'; throw error; }
+  if (commit?.sha !== notice.commitSha || !String(commit.message || '').split('\n').includes(trailer(notice.id))) return 'invalid';
   const ref = await github.request(prefix + '/git/ref/heads/' + encodeURIComponent(github.branch));
   const head = ref?.object?.sha;
   if (!SHA.test(head || '')) throw new Error('Missing notification branch head.');
-  if (head === notice.commitSha) return true;
+  if (head === notice.commitSha) return 'published';
   const compare = await github.request(prefix + '/compare/' + notice.commitSha + '...' + head + '?per_page=1');
-  return compare?.status === 'ahead' && compare?.merge_base_commit?.sha === notice.commitSha;
+  if (compare?.status === 'ahead' && compare?.merge_base_commit?.sha === notice.commitSha) return 'published';
+  // Clockoli only publishes fast-forward ref updates. If a different
+  // commit has won the race, the detached candidate cannot subsequently
+  // be published by the original write, even if its HTTP reply was lost.
+  if (compare?.status === 'diverged' && SHA.test(compare.merge_base_commit?.sha || '')
+      && ![notice.commitSha, head].includes(compare.merge_base_commit.sha)) return 'abandoned';
+  return 'unconfirmed';
 }
 async function alreadyCommented(github, notice) {
   for (let page = 1; page <= 20; page++) {
@@ -273,7 +288,7 @@ export async function registerTimeOffNotification(github, store, notice, commitS
   if (!SHA.test(commitSha || '')) throw new Error('Invalid notification commit SHA.');
   const old = (await store.getState()).timeOffNotifications?.find(item => item.id === notice.id);
   if (old && (old.status !== 'awaitCommit' || old.commitSha === commitSha)) return false;
-  if (old && await publishedNotificationCommit(github, old)) return false;
+  if (old && await notificationPublicationState(github, old) === 'published') return false;
   let registered = false;
   await store.mutateState(state => {
     const queue = state.timeOffNotifications ?? [];
@@ -290,6 +305,15 @@ export async function registerTimeOffNotification(github, store, notice, commitS
 export async function confirmTimeOffNotification(store, id, commitSha) {
   return updateNotice(store, id, item => item.commitSha === commitSha && item.status === 'awaitCommit'
     ? { ...item, status: 'ready', attempts: 0, nextAttemptAt: 0 } : undefined);
+}
+
+// A definite rejection of the data ref update is not a failed notification:
+// there is no published time off change to announce. Keep ambiguous
+// outcomes for ancestry verification, never drop a confirmed publication.
+export async function discardRejectedTimeOffNotification(store, id, commitSha, error) {
+  if (![400, 401, 403, 404, 409, 422, 429].includes(error?.status)) return false;
+  return updateNotice(store, id, item => item.commitSha === commitSha && item.status === 'awaitCommit'
+    ? null : undefined);
 }
 
 export async function flushTimeOffNotifications({ github, store, now = Date.now, canSend = async () => true }) {
@@ -346,9 +370,10 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       if (!Number.isFinite(notice.expiresAt) || notice.expiresAt <= now()) { await finish(); continue; }
       try { timeOffNotificationContent(notice); }
       catch { await fail('Invalid time off notification data.'); continue; }
-      if (!(await publishedNotificationCommit(github, notice))) {
+      const publication = await notificationPublicationState(github, notice);
+      if (publication !== 'published') {
         if (notice.status === 'awaitCommit') {
-          if ((notice.attempts ?? 0) >= 5) await finish();
+          if (publication === 'abandoned' || publication === 'invalid' || (notice.attempts ?? 0) >= 5) await finish();
           else { await retry(); return; }
         } else await fail('The time off commit is not published on your personal branch.');
         continue;
@@ -391,9 +416,10 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
           return;
         }
       } catch (error) {
-        if (error?.code === 'notification_scope_changed' || error?.code === 'rate_limit'
+        if (['notification_scope_changed', 'notification_credentials_unavailable', 'rate_limit'].includes(error?.code)
             || error?.status === 429 || error?.status === 401) {
-          // A definite HTTP rejection did not create a comment.
+          // A definite HTTP rejection or a credential failure before POST
+          // did not create a comment; it is safe to try again later.
           await transition(item => ({ ...item, status: 'ready',
             attempts: (notice.attempts ?? 0) + 1, nextAttemptAt: retryAt(error, (notice.attempts ?? 0) + 1, now()) }));
           return;
