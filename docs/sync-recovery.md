@@ -51,3 +51,5 @@ Closing the dialog never discards queued time. Saved entries that already overla
 - [Add and edit time](editing-time.md) — normal editing and adding workflows
 - [Sync and offline work](sync.md) — background syncing, retry, and conflict behavior
 - [Troubleshooting](troubleshooting.md#synchronization-and-conflicts) — symptoms and first recovery steps
+
+A queued Start followed by active-timer edits, a Stop or task switch, and individual completed-time edits can be acknowledged without another write when the saved record and task index match a verified state of that lifecycle. Only the matching prefix is removed; later edits and a switch's next Start remain queued. The automatic check reads the expected monthly partitions first and falls back to the history if the indexed record cannot be located consistently. A different saved version still requires review.
