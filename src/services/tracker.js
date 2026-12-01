@@ -1231,7 +1231,7 @@ export class TrackerService {
     indexFile ||= await this.readTaskIndex();
     const index = applyTaskIndexChanges(indexFile.index, { remove, add });
     let notice = null, registered = false;
-    const now = this.clock();
+    const now = notifyTimeOff ? this.clock() : null;
     // Only explicit additions, edits and deletions can announce availability.
     // Normal historical work and administrative metadata repairs never make
     // extra notification requests.
@@ -1919,9 +1919,12 @@ export class TrackerService {
           const startIndex = queue.findIndex(item => item.id === operation.id);
           const batch = [];
           const targets = new Set();
-          const mayChangeFuture = candidate => [candidate.request?.original?.endedAt,
-            candidate.request?.edits?.endedAt, candidate.request?.edits?.startedAt]
-            .some(value => Date.parse(value) > this.clock().getTime());
+          const mayChangeFuture = candidate => {
+            const edits = candidate.request?.edits ?? {};
+            return ['startedAt', 'endedAt', 'taskUrl', 'issue'].some(key => Object.hasOwn(edits, key))
+              && [candidate.request?.original?.endedAt, edits.endedAt, edits.startedAt]
+                .some(value => Date.parse(value) > this.clock().getTime());
+          };
           for (const candidate of queue.slice(startIndex)) {
             if (mayChangeFuture(candidate) || candidate.operation !== 'editEntry' || candidate.status === 'conflict'
                 || !candidate.request?.original?.id || !candidate.request.path

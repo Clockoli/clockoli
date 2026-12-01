@@ -166,7 +166,9 @@ export async function timeOffNotificationRecipients(github, ownerId) {
 async function publishedNotificationCommit(github, notice) {
   if (!SHA.test(notice.commitSha || '')) return false;
   const prefix = base(github);
-  const commit = await github.request(prefix + '/git/commits/' + notice.commitSha);
+  let commit;
+  try { commit = await github.request(prefix + '/git/commits/' + notice.commitSha); }
+  catch (error) { if (missing(error)) return false; throw error; }
   if (commit?.sha !== notice.commitSha || !String(commit.message || '').split('\n').includes(trailer(notice.id))) return false;
   const ref = await github.request(prefix + '/git/ref/heads/' + encodeURIComponent(github.branch));
   const head = ref?.object?.sha;
@@ -254,7 +256,8 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
   for (const notice of live) {
     if (!(await canSend())) return;
     if (notice.ownerId !== identity.id) {
-      await updateNotice(store, notice.id, item => ({ ...item, status: 'failed', error: 'Notification belongs to another GitHub account.' }));
+      await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha
+        ? { ...item, status: 'failed', error: 'Notification belongs to another GitHub account.' } : undefined);
       continue;
     }
     // Match the exact candidate SHA: a retried data write can replace an
@@ -295,6 +298,12 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       const claimed = await transition(item => ['ready', 'awaitCommit'].includes(item.status)
         ? { ...item, status: 'posting', attempts: 0, nextAttemptAt: now() } : undefined);
       if (!claimed) continue;
+      // Recheck the account/configuration after the durable claim. No POST
+      // has taken place yet, so restoring ready is safe when it changed.
+      if (!(await canSend())) {
+        await transition(item => ({ ...item, status: 'ready' }));
+        return;
+      }
       try {
         await github.request(base(github) + '/commits/' + notice.commitSha + '/comments',
           { method: 'POST', body: JSON.stringify({ body }) });
@@ -303,7 +312,7 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
           // A definite HTTP rejection did not create a comment.
           await transition(item => ({ ...item, status: 'ready',
             attempts: (item.attempts ?? 0) + 1, nextAttemptAt: retryAt(error, 0, now()) }));
-        } else if ([403, 404, 422].includes(error?.status)) {
+        } else if ([400, 403, 404, 422].includes(error?.status)) {
           await fail('GitHub rejected the time off comment. Commit comments may be disabled or inaccessible.');
         } else await retry(error);
         continue;
