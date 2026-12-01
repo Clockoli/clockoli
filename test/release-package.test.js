@@ -108,6 +108,7 @@ const EXPECTED_RUNTIME_INVENTORY = [
   'src/services/repository-team-status.js',
   'src/services/task-catalog.js',
   'src/services/task-metadata.js',
+  'src/services/time-off-notifications.js',
   'src/services/time-off-settings.js',
   'src/services/time-off-year-cache.js',
   'src/services/tracker.js',
