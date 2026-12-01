@@ -4,6 +4,7 @@ import { parseBulkTimeText } from '../domain/bulk-time.js';
 import { findTimeOffStart, normalizeTimeOffChange, timeOffGroupId, timeOffStartInstant, timeOffWallClock } from '../domain/time-off.js';
 import { applyTaskIndexChanges, parseTaskIndex, serializeTaskIndex, TASK_INDEX_PATH } from '../domain/task-index.js';
 import { createUlid } from '../domain/ulid.js';
+import { makeTimeOffNotification, timeOffNotificationContent } from './time-off-notifications.js';
 import { entryDateParts, entryDateValue, localDateParts, normalizeStoredTaskIdentity, normalizeTaskUrl, parseGitHubTaskUrl, taskUrlOf, validateEntryId, validatePathSegment } from '../domain/values.js';
 
 export class TrackerConflictError extends Error {
@@ -881,6 +882,16 @@ export class TrackerService {
             }
           }
           resolved.timeOffReplans = aliases.slice(-5000);
+          const notice = operation.timeOffNotification;
+          if (notice && /^[0-9a-f]{40}$/i.test(notice.commitSha || '')
+              && !(state.timeOffNotifications ?? []).some(item => item.id === notice.id)) {
+            const queue = state.timeOffNotifications ?? [];
+            // Keep failed delivery diagnostics bounded, without evicting
+            // any live notification. Move the notice in the same local
+            // transaction which acknowledges the time off write.
+            const failed = queue.filter(item => item.status === 'failed').slice(-19);
+            resolved.timeOffNotifications = [...failed, ...queue.filter(item => item.status !== 'failed'), notice];
+          }
         }
       }
       return { ...resolved, pendingWrites };
@@ -1224,13 +1235,13 @@ export class TrackerService {
     return indexFile;
   }
 
-  async updateCompletedRecords(changes, message, { remove = [], add = [], guards = [], expectedHeadSha = null, indexFile = null } = {}) {
+  async updateCompletedRecords(changes, message, { remove = [], add = [], guards = [], expectedHeadSha = null, indexFile = null, beforePublish = null } = {}) {
     indexFile ||= await this.readTaskIndex();
     const index = applyTaskIndexChanges(indexFile.index, { remove, add });
     return this.github.updateTextsAtomic([
       ...changes,
       { path: TASK_INDEX_PATH, sha: indexFile.sha, text: serializeTaskIndex(index) },
-    ], message, { guards, expectedHeadSha });
+    ], message, { guards, expectedHeadSha, ...(beforePublish ? { beforePublish } : {}) });
   }
 
   async activeStateFor(operation) {
@@ -4618,13 +4629,30 @@ export class TrackerService {
         .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
       return { path, sha: file.sha, text: serializeMonthlyRecords(updated) || null };
     });
+    // Only the owner of a marked personal branch can send notices. Do not
+    // notify for legacy branches or for a restored foreign storage identity.
+    // The delivery worker independently checks the authenticated account.
+    const actorMatch = /^github:(\d+)$/.exec(this.actor.id);
+    const ownerId = actorMatch ? Number(actorMatch[1]) : null;
+    const notice = this.github.branch === 'clockoli/users/' + ownerId
+      ? makeTimeOffNotification(operation, originals, proposed, this.clock(), ownerId) : null;
+    if (!notice) delete operation.timeOffNotification;
+    const commitMessage = notice ? timeOffNotificationContent(notice).message
+      : 'time off: update ' + this.user + ' ' + operation.groupId;
     try {
-      const { blobShas } = await this.updateCompletedRecords(changes,
-        'time off: update ' + this.user + ' ' + operation.groupId, {
+      const { blobShas } = await this.updateCompletedRecords(changes, commitMessage, {
           remove: originals, add: proposed,
           guards: [...files.values()].filter(file => !touched.has(file.path))
             .map(file => ({ path: file.path, sha: file.sha })),
           expectedHeadSha: overlap.headSha,
+          ...(notice ? { beforePublish: async commitSha => {
+            operation.timeOffNotification = { ...notice, commitSha };
+            const stored = await this.persistQueueOperation(operation);
+            if (!stored.pendingWrites?.some(item => item.id === operation.id
+                && item.timeOffNotification?.commitSha === commitSha)) {
+              throw new Error('Time off operation changed before publication.');
+            }
+          } } : {}),
         });
       const saved = [];
       for (const change of changes) {

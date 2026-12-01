@@ -836,7 +836,7 @@ export class ChromeStore {
     if (Object.hasOwn(patch, 'dataVersion') && patch.dataVersion !== 5) throw storageFormatError('Destination state data version must remain 5.');
     const entries = { ...values[DESTINATION_STATES].entries };
     const nextEntry = destinationState(entries[destinationId]);
-    for (const key of [...Object.keys(DESTINATION_STATE_DEFAULT), 'timeOffSnapshot', 'timeOffRevision', 'timeOffReplans']) {
+    for (const key of [...Object.keys(DESTINATION_STATE_DEFAULT), 'timeOffSnapshot', 'timeOffRevision', 'timeOffReplans', 'timeOffNotifications']) {
       if (Object.hasOwn(patch, key)) nextEntry[key] = structuredClone(patch[key]);
     }
     entries[destinationId] = nextEntry;
