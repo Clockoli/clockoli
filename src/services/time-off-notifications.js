@@ -172,6 +172,13 @@ export async function timeOffNotificationRecipients(github, ownerId) {
       try {
         const current = await readTimeOffNotificationPreference(client);
         if (!current.enabled) return null;
+        if (current.sha === null) {
+          let currentMetadata;
+          try { currentMetadata = await client.getText(USER_METADATA_PATH); }
+          catch (error) { if (missing(error)) return null; throw error; }
+          try { if (parseUserBranchMetadata(currentMetadata.text).id !== id) return null; }
+          catch { return null; }
+        }
       } catch (error) {
         if (error?.code === 'invalid_notification_preferences') return null;
         throw error;
@@ -209,6 +216,15 @@ async function alreadyCommented(github, notice) {
 }
 const retryAt = (error, attempts, now) => Math.max(now + Math.min(60 * 60_000, 60_000 * 2 ** Math.min(attempts, 6)),
   Number.isFinite(error?.retryAt) ? error.retryAt : 0);
+const liveNotice = item => item && ['awaitCommit', 'ready', 'posting'].includes(item.status);
+// Never deliver an older plan after a later correction or cancellation from
+// the same local queue. A deferred head blocks only this repository's notices,
+// not time writes or notifications in other repositories.
+export function timeOffNotificationsDue(notices, now = Date.now()) {
+  const first = (notices ?? []).find(liveNotice);
+  return Boolean(first && (!Number.isFinite(first.expiresAt) || first.expiresAt <= now
+    || (first.nextAttemptAt ?? 0) <= now));
+}
 
 async function updateNotice(store, id, update) {
   let changed = false;
@@ -255,23 +271,22 @@ export async function confirmTimeOffNotification(store, id, commitSha) {
 
 export async function flushTimeOffNotifications({ github, store, now = Date.now, canSend = async () => true }) {
   const snapshot = await store.getState();
-  const queue = (snapshot.timeOffNotifications ?? []).filter(item =>
-    ['awaitCommit', 'ready', 'posting'].includes(item.status) && (item.nextAttemptAt ?? 0) <= now()).slice(0, 10);
-  if (!queue.length || !(await canSend())) return;
+  const queue = (snapshot.timeOffNotifications ?? []).filter(liveNotice).slice(0, 10);
+  if (!timeOffNotificationsDue(queue, now()) || !(await canSend())) return;
   for (const notice of queue) {
     if (!Number.isFinite(notice.expiresAt) || notice.expiresAt <= now()) {
       await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha ? null : undefined);
     }
   }
   const live = queue.filter(notice => Number.isFinite(notice.expiresAt) && notice.expiresAt > now());
-  if (!live.length) return;
+  if (!timeOffNotificationsDue(live, now())) return;
   let identity;
   try { identity = await assertOwnNotificationBranch(github); }
   catch (error) {
     // Access/auth outages previously triggered a full preflight every minute.
     // Back off without blocking other destinations or overwriting a newer SHA.
     const foreign = error?.code === 'foreign_notification_branch';
-    for (const notice of live) await updateNotice(store, notice.id, item => {
+    for (const notice of foreign ? live : live.slice(0, 1)) await updateNotice(store, notice.id, item => {
       if (item.commitSha !== notice.commitSha || !['ready', 'awaitCommit', 'posting'].includes(item.status)) return undefined;
       if (foreign) return { ...item, status: 'failed', error: error.message };
       const attempts = (item.attempts ?? 0) + 1;
@@ -282,6 +297,12 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
   }
   for (const notice of live) {
     if (!(await canSend())) return;
+    // Other code may have replaced an unpublished candidate after we took
+    // this snapshot. Re-read the actual head before advancing to the next
+    // item; never skip a live notice that is back in its retry window.
+    const current = (await store.getState()).timeOffNotifications?.find(liveNotice);
+    if (!current || current.id !== notice.id || current.commitSha !== notice.commitSha) return;
+    if ((current.nextAttemptAt ?? 0) > now() && current.expiresAt > now()) return;
     if (notice.ownerId !== identity.id) {
       await updateNotice(store, notice.id, item => item.commitSha === notice.commitSha
         ? { ...item, status: 'failed', error: 'Notification belongs to another GitHub account.' } : undefined);
@@ -305,7 +326,7 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       if (!(await publishedNotificationCommit(github, notice))) {
         if (notice.status === 'awaitCommit') {
           if ((notice.attempts ?? 0) >= 5) await finish();
-          else await retry();
+          else { await retry(); return; }
         } else await fail('The time off commit is not published on your personal branch.');
         continue;
       }
@@ -314,7 +335,7 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       // automatically POST again, even if the comment is not visible yet.
       if (notice.status === 'posting') {
         if ((notice.attempts ?? 0) >= 5) await fail('GitHub did not confirm the notification. It was not sent again to avoid duplicates.');
-        else await retry();
+        else { await retry(); return; }
         continue;
       }
       if (!['ready', 'awaitCommit'].includes(notice.status)) { await fail('Invalid notification state.'); continue; }
@@ -329,7 +350,7 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
       // Atomic local claim, persisted before POST, survives worker restart.
       const claimed = await transition(item => ['ready', 'awaitCommit'].includes(item.status)
         ? { ...item, status: 'posting', attempts: 0, nextAttemptAt: now() } : undefined);
-      if (!claimed) continue;
+      if (!claimed) return;
       // Recheck the account/configuration after the durable claim. No POST
       // has taken place yet, so restoring ready is safe when it changed.
       if (!(await canSend())) {
@@ -344,22 +365,27 @@ export async function flushTimeOffNotifications({ github, store, now = Date.now,
         if (!validId(response?.id) || response.user?.id !== notice.ownerId
             || response.commit_id !== notice.commitSha || !String(response.body || '').includes(marker(notice.id))) {
           await retry();
-          continue;
+          return;
         }
       } catch (error) {
         if (error?.code === 'notification_scope_changed' || error?.code === 'rate_limit'
             || error?.status === 429 || error?.status === 401) {
           // A definite HTTP rejection did not create a comment.
           await transition(item => ({ ...item, status: 'ready',
-            attempts: (item.attempts ?? 0) + 1, nextAttemptAt: retryAt(error, 0, now()) }));
-        } else if ([400, 403, 404, 422].includes(error?.status)) {
+            attempts: (notice.attempts ?? 0) + 1, nextAttemptAt: retryAt(error, (notice.attempts ?? 0) + 1, now()) }));
+          return;
+        }
+        if ([400, 403, 404, 422].includes(error?.status)) {
           await fail('GitHub rejected the time off comment. Commit comments may be disabled or inaccessible.');
-        } else await retry(error);
-        continue;
+          continue;
+        }
+        await retry(error);
+        return;
       }
       await finish(true);
     } catch (error) {
       await retry(error);
+      return;
     }
   }
 }
