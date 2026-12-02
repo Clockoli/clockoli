@@ -401,6 +401,22 @@ function avatar(login) {
   }
   return node;
 }
+// While picking dates, the day number takes priority over occupancy in
+// the compact grid. The cell's color and accessible label still describe
+// occupancy, and the inspector shows its people. Restore occupancy when
+// the date is deselected without replacing the interactive button.
+function renderYearDayContent(cell, date, group, picked) {
+  cell.replaceChildren();
+  if (picked) {
+    const number = make('span', 'time-off-year-date-number', String(Number(date.slice(-2))));
+    number.setAttribute('aria-hidden', 'true');
+    cell.append(number);
+  } else if (group?.count === 1 && group.people?.[0]) {
+    cell.append(avatar(group.people[0].user));
+  } else if (group?.count > 1) {
+    cell.textContent = String(group.count);
+  }
+}
 function renderYear() {
   $('current-year-label').textContent = String(state.year);
   const grid = $('year-grid');
@@ -451,9 +467,7 @@ function renderYear() {
       if (date === state.selectedDate) classes.push('selected');
       if (selectedDates.has(date)) classes.push('pick');
       const cell = make('button', classes.join(' '));
-      if (count === 1 && group?.people?.[0]) {
-        cell.append(avatar(group.people[0].user));
-      } else if (count > 1) cell.textContent = String(count);
+      renderYearDayContent(cell, date, group, selectedDates.has(date));
       cell.type = 'button'; cell.dataset.date = date;
       cell.setAttribute('role', 'gridcell');
       cell.setAttribute('aria-pressed', String(selectedDates.has(date)));
@@ -690,6 +704,9 @@ function updateSelectedCells(old) {
     const cell = $('year-grid').querySelector('button[data-date="' + date + '"]');
     if (!cell) continue;
     const picked = selectedDates.has(date);
+    if (cell.classList.contains('pick') !== picked) {
+      renderYearDayContent(cell, date, state.dayDetails?.get(date), picked);
+    }
     cell.classList.toggle('pick', picked);
     cell.setAttribute('aria-pressed', String(picked));
     cell.setAttribute('aria-label', cell.getAttribute('aria-label').replace(/, selected for a time off action$/, '')

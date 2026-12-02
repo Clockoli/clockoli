@@ -4,21 +4,21 @@
   --pto-ink:#1f2328;--pto-ink-low:#4e2b89;--pto-ink-mid:#381973;--pto-ink-high:#24134d;
   --pto-preview:#cfe6ff;--pto-preview-ink:#173b75;--pto-avatar:#e9e3f7;--pto-avatar-ink:#544172;
   --pto-own-bg:#def4eb;--pto-own-ink:#11673b;
-  --today-bg:#5421b5;--today-fg:#fff;--today-border:#3c1288
+  --today-bg:#5421b5;--today-fg:#fff;--today-border:#3c1288;--pto-peak-date-ink:#fff
 }
 @media(prefers-color-scheme:dark){
   :root:not([data-clockoli-theme="light"]){
     --pto-zero:#212830;--pto-quiet:#392b4f;--pto-mid:#573982;--pto-high:#7852ad;--pto-peak:#a47beb;
     --pto-ink:#f0f6fc;--pto-ink-low:#e4d2fc;--pto-ink-mid:#ede1ff;--pto-ink-high:#fff;
     --pto-preview:#173c6a;--pto-preview-ink:#d4eaff;--pto-avatar:#3d2f58;--pto-avatar-ink:#e9d7ff;
-    --pto-own-bg:#153c2c;--pto-own-ink:#bcf7db;--today-bg:#e0ceff;--today-fg:#25113f;--today-border:#b69af5
+    --pto-own-bg:#153c2c;--pto-own-ink:#bcf7db;--today-bg:#e0ceff;--today-fg:#25113f;--today-border:#b69af5;--pto-peak-date-ink:#25113f
   }
 }
 :root[data-clockoli-theme="dark"]{
   --pto-zero:#212830;--pto-quiet:#392b4f;--pto-mid:#573982;--pto-high:#7852ad;--pto-peak:#a47beb;
   --pto-ink:#f0f6fc;--pto-ink-low:#e4d2fc;--pto-ink-mid:#ede1ff;--pto-ink-high:#fff;
   --pto-preview:#173c6a;--pto-preview-ink:#d4eaff;--pto-avatar:#3d2f58;--pto-avatar-ink:#e9d7ff;
-  --pto-own-bg:#153c2c;--pto-own-ink:#bcf7db;--today-bg:#e0ceff;--today-fg:#25113f;--today-border:#b69af5
+  --pto-own-bg:#153c2c;--pto-own-ink:#bcf7db;--today-bg:#e0ceff;--today-fg:#25113f;--today-border:#b69af5;--pto-peak-date-ink:#25113f
 }
 
 html,body{min-width:320px;min-height:100%;margin:0;background:var(--bgColor-default,#fff);color:var(--fgColor-default,#1f2328)}
@@ -100,9 +100,11 @@ html,body{min-width:320px;min-height:100%;margin:0;background:var(--bgColor-defa
 .time-off-year-day.mine{box-shadow:inset 0 0 0 2px #ffca28}
 .time-off-year-day.selected{border:2px solid #6639d7}
 .time-off-year-day.pick{outline:2px solid #218bff;outline-offset:-2px}
-/* Today is one cell, not an absence grade or a selected date. Its avatar
-   or count remains visible; the existing own-time-off and selection rings
-   stay intact. Keep the fill and border inside the cell's own bounds. */
+.time-off-year-date-number{font-variant-numeric:tabular-nums;pointer-events:none}
+.time-off-year-day.away-7.pick:not(.today) .time-off-year-date-number{color:var(--pto-peak-date-ink)}
+/* Today is one cell, not an absence grade or a selected date. Keep its
+   fill, own-time-off and selection rings intact, with the same date-number
+   behavior as other cells when explicitly picked. */
 .time-off-year-day.today{background:var(--today-bg);color:var(--today-fg);border-color:var(--today-border);font-weight:600}
 .time-off-year-day.today.selected{border-color:var(--today-fg)}
 .time-off-year-day.today .time-off-avatar{box-shadow:0 0 0 1px var(--today-fg)}
