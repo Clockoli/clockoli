@@ -229,8 +229,8 @@
   </section>
 
   <section id="personal-time-bridge" class="card" aria-labelledby="personal-time-bridge-title">
-    <div class="card-heading"><div><h2 id="personal-time-bridge-title">Clockoli CLI bridge</h2><p>Optional local connection to Clockoli CLI. GitHub setup is not required.</p></div><span id="personal-time-bridge-status" class="badge" role="status">Not connected</span></div>
-    <p class="help">Install and run Clockoli CLI first; it creates a bridge folder in your system's user configuration directory. Select that <code>bridge</code> folder once. This connection only saves folder access; background servicing is not available yet.</p>
+    <div class="card-heading"><div><h2 id="personal-time-bridge-title">Clockoli CLI bridge</h2><p>Optional local connection to Clockoli CLI. You can connect the folder before GitHub setup.</p></div><span id="personal-time-bridge-status" class="badge" role="status">Not connected</span></div>
+    <p class="help">Select Clockoli CLI's local <code>bridge</code> folder once. When the CLI requests a snapshot, the extension reads your configured personal time branch and writes the complete snapshot to this folder. This requires one configured destination, no running timer, and no pending writes.</p>
     <div class="actions">
       <button id="personal-time-bridge-select" type="button">Select bridge folder</button>
       <button id="personal-time-bridge-restore" type="button" class="secondary" hidden>Restore access</button>

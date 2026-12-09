@@ -3498,7 +3498,7 @@ $('personal-time-bridge-select').addEventListener('click', async () => {
     await setPersonalTimeBridgeHandle(handle);
     personalTimeBridgeHandle = handle;
     personalTimeBridgePermission = 'granted';
-    personalTimeBridgeFeedback('Folder connected. Background servicing is not available yet.');
+    personalTimeBridgeFeedback('Folder connected. Clockoli CLI snapshot requests can now be serviced in the background.');
   } catch (error) {
     if (error?.name !== 'AbortError') personalTimeBridgeFeedback('Could not save folder access. Try again in a supported browser.', 'error');
   } finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
@@ -3513,7 +3513,7 @@ $('personal-time-bridge-restore').addEventListener('click', async () => {
     const permission = personalTimeBridgeHandle.requestPermission({ mode: 'readwrite' });
     personalTimeBridgePermission = await permission;
     personalTimeBridgeFeedback(personalTimeBridgePermission === 'granted'
-      ? 'Access restored. Background servicing is not available yet.'
+      ? 'Access restored. Clockoli CLI snapshot requests can now be serviced in the background.'
       : 'Read and write access was not granted. Try Restore access again.', personalTimeBridgePermission === 'granted' ? '' : 'error');
   } catch (error) {
     if (error?.name !== 'AbortError') personalTimeBridgeFeedback('Could not restore access. Try again.', 'error');
