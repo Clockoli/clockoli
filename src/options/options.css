@@ -24,7 +24,7 @@
 /* Focus first-time setup on the next action, not on regular Settings. */
 html:is([data-clockoli-onboarding="welcome"],[data-clockoli-onboarding="authorization"],[data-clockoli-onboarding="setup"]) .page-tab-list,
 html:is([data-clockoli-onboarding="welcome"],[data-clockoli-onboarding="authorization"],[data-clockoli-onboarding="setup"]) #running-status,
-html:is([data-clockoli-onboarding="welcome"],[data-clockoli-onboarding="authorization"],[data-clockoli-onboarding="setup"]) main.settings-main > :not(.connection-card):not(#agent-settings){display:none}
+html:is([data-clockoli-onboarding="welcome"],[data-clockoli-onboarding="authorization"],[data-clockoli-onboarding="setup"]) main.settings-main > :not(.connection-card):not(#agent-settings):not(#personal-time-bridge){display:none}
 html:is([data-clockoli-onboarding="welcome"],[data-clockoli-onboarding="authorization"],[data-clockoli-onboarding="setup"]) main.settings-main{max-width:680px;margin:clamp(24px,6vh,64px) auto 40px}
 html:is([data-clockoli-onboarding="authorization"],[data-clockoli-onboarding="setup"]) .setup-progress .progress-track{display:none}
 html[data-clockoli-onboarding="setup"] #connected,

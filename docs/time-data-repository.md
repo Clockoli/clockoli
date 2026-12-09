@@ -114,6 +114,12 @@ If you edit files manually:
 
 Malformed records or inconsistent task indexes are rejected rather than silently skipped. Use [Data format v1](data-format-v1.md) and Git history for recovery. For an independent backup, you can use `git clone --mirror`.
 
+## Local Clockoli CLI bridge
+
+Clockoli CLI creates a `bridge` folder under `os.UserConfigDir()/clockoli/bridge`. In Settings → Clockoli CLI bridge, select that folder once to opt in. The browser asks for read/write access; if access later expires, use **Restore access** rather than selecting a different folder. **Disconnect** removes the saved connection but does not delete files in the selected folder.
+
+The directory handle is saved in extension-origin IndexedDB, not in exported settings or runtime messages. Settings displays only connection and permission status, not the selected path or record contents. This Settings connection does **not** yet service bridge requests; the background worker is separate work. Browsers without File System Access support cannot connect the folder.
+
 ## Access and privacy
 
 Anyone with read access to a time repository can inspect stored task URLs, titles, timestamps, descriptions, and Git history. Use separate repositories for groups with different access requirements.

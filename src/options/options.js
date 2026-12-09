@@ -1,5 +1,6 @@
 import { mountRunningStatus } from '../ui/running-status.js';
 import { getAgentRoot, setAgentRoot } from '../storage/agent-activity-store.js';
+import { getPersonalTimeBridgeHandle, setPersonalTimeBridgeHandle, deletePersonalTimeBridgeHandle } from '../storage/personal-time-bridge-store.js';
 import { onboardingStep, parseRepositoryTarget, selectOnlyEligibleRepository, settleBeforeDeadline } from './onboarding-flow.js';
 import { invoicingSettings, normalizeInvoicingSettings, normalizeProjects, parseRateFields } from '../domain/local-settings.js';
 import { taskPeriodRange } from '../domain/tasks.js';
@@ -3426,6 +3427,114 @@ async function checkSignInRecovery() {
   } catch { /* Keep sign-in available when the local state cannot be checked. */ }
   finally { authRecoveryChecking = false; }
 }
+
+// Bridge handles remain in this extension page's IndexedDB and memory, never in
+// the DOM, local settings backups, or runtime messages. Worker servicing is separate.
+let personalTimeBridgeHandle = null;
+let personalTimeBridgePermission = 'unknown';
+let personalTimeBridgeBusy = true;
+const personalTimeBridgeSupported = typeof window.showDirectoryPicker === 'function'
+  && window.isSecureContext && typeof indexedDB !== 'undefined';
+
+function personalTimeBridgeFeedback(text, kind = '') {
+  const node = $('personal-time-bridge-feedback');
+  node.textContent = text;
+  node.className = `form-feedback ${kind}`.trim();
+}
+
+function renderPersonalTimeBridge() {
+  const badge = $('personal-time-bridge-status');
+  badge.textContent = !personalTimeBridgeSupported ? 'Unavailable'
+    : !personalTimeBridgeHandle ? 'Not connected'
+      : personalTimeBridgePermission === 'granted' ? 'Connected' : 'Access needed';
+  badge.className = `badge${badge.textContent === 'Connected' ? ' ready' : ''}`;
+  $('personal-time-bridge-select').disabled = personalTimeBridgeBusy || !personalTimeBridgeSupported;
+  $('personal-time-bridge-restore').hidden = !personalTimeBridgeSupported || !personalTimeBridgeHandle || personalTimeBridgePermission === 'granted';
+  $('personal-time-bridge-restore').disabled = personalTimeBridgeBusy;
+  $('personal-time-bridge-disconnect').disabled = personalTimeBridgeBusy || !personalTimeBridgeHandle;
+}
+
+async function checkPersonalTimeBridgePermission() {
+  if (!personalTimeBridgeHandle) { personalTimeBridgePermission = 'unknown'; return; }
+  try {
+    personalTimeBridgePermission = await personalTimeBridgeHandle.queryPermission({ mode: 'readwrite' });
+  } catch { personalTimeBridgePermission = 'unknown'; }
+}
+
+async function initPersonalTimeBridge() {
+  if (!personalTimeBridgeSupported) {
+    personalTimeBridgeBusy = false;
+    personalTimeBridgeFeedback('Folder access is unavailable in this browser.', 'error');
+    renderPersonalTimeBridge();
+    return;
+  }
+  try {
+    personalTimeBridgeHandle = await getPersonalTimeBridgeHandle();
+    if (personalTimeBridgeHandle?.kind !== 'directory' || personalTimeBridgeHandle.name !== 'bridge') {
+      personalTimeBridgeHandle = null;
+      personalTimeBridgeFeedback('Saved folder access is invalid. Select the bridge folder again.', 'error');
+    }
+    await checkPersonalTimeBridgePermission();
+  } catch { personalTimeBridgeFeedback('Saved folder access could not be loaded.', 'error'); }
+  finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+}
+
+$('personal-time-bridge-select').addEventListener('click', async () => {
+  if (!personalTimeBridgeSupported || personalTimeBridgeBusy) return;
+  personalTimeBridgeBusy = true;
+  personalTimeBridgeFeedback('');
+  renderPersonalTimeBridge();
+  try {
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    if (handle?.kind !== 'directory' || handle.name !== 'bridge') {
+      personalTimeBridgeFeedback('Select the bridge folder, not its parent or another folder.', 'error');
+      return;
+    }
+    // Request directly after the picker, while the original user gesture is active.
+    if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+      personalTimeBridgeFeedback('Read and write access was not granted. Select the folder again to retry.', 'error');
+      return;
+    }
+    await setPersonalTimeBridgeHandle(handle);
+    personalTimeBridgeHandle = handle;
+    personalTimeBridgePermission = 'granted';
+    personalTimeBridgeFeedback('Folder connected. Background servicing is not available yet.');
+  } catch (error) {
+    if (error?.name !== 'AbortError') personalTimeBridgeFeedback('Could not save folder access. Try again in a supported browser.', 'error');
+  } finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+});
+
+$('personal-time-bridge-restore').addEventListener('click', async () => {
+  if (!personalTimeBridgeSupported || personalTimeBridgeBusy || !personalTimeBridgeHandle) return;
+  personalTimeBridgeBusy = true;
+  renderPersonalTimeBridge();
+  try {
+    // Cached on page load: no storage read can consume this click's activation.
+    const permission = personalTimeBridgeHandle.requestPermission({ mode: 'readwrite' });
+    personalTimeBridgePermission = await permission;
+    personalTimeBridgeFeedback(personalTimeBridgePermission === 'granted'
+      ? 'Access restored. Background servicing is not available yet.'
+      : 'Read and write access was not granted. Try Restore access again.', personalTimeBridgePermission === 'granted' ? '' : 'error');
+  } catch (error) {
+    if (error?.name !== 'AbortError') personalTimeBridgeFeedback('Could not restore access. Try again.', 'error');
+  } finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+});
+
+$('personal-time-bridge-disconnect').addEventListener('click', async () => {
+  if (personalTimeBridgeBusy || !personalTimeBridgeHandle) return;
+  personalTimeBridgeBusy = true;
+  renderPersonalTimeBridge();
+  try {
+    await deletePersonalTimeBridgeHandle();
+    personalTimeBridgeHandle = null;
+    personalTimeBridgePermission = 'unknown';
+    personalTimeBridgeFeedback('Folder disconnected.');
+  } catch { personalTimeBridgeFeedback('Could not disconnect the folder. Try again.', 'error'); }
+  finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+});
+
+renderPersonalTimeBridge();
+void initPersonalTimeBridge();
 
 // Handles never cross the runtime-message boundary; only this extension page stores
 // and requests permission for them. The worker receives provider/action strings.

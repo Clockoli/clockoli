@@ -9,6 +9,10 @@ import { createUlid } from '../domain/ulid.js';
 import { isUrlTaskIdentity, normalizeTaskUrl, parseGitHubProjectPaneIssueUrl, taskUrlOf } from '../domain/values.js';
 import { aggregateTaskParticipants, aggregateTrackedTasks } from '../domain/tasks.js';
 import { ChromeStore } from '../storage/chrome-store.js';
+import { getPersonalTimeBridgeHandle } from '../storage/personal-time-bridge-store.js';
+import { readPersonalTimeSnapshot } from '../services/personal-time-snapshot.js';
+import { writePersonalTimeTransport } from '../services/personal-time-transport.js';
+import { servicePersonalTimeBridge } from './personal-time-bridge.js';
 import { IndexedDbBackend } from '../storage/chrome-store.js';
 import { classifySemantic } from '../agents/semantic-matching.js';
 import { githubTask } from '../agents/task-matching.js';
@@ -2267,16 +2271,34 @@ async function applyToolbarClickMode(mode) {
 
 // The extension has no default popup. Restore the saved choice on worker startup.
 void store.getToolbarClickMode().then(applyToolbarClickMode).catch(() => console.warn('Could not configure toolbar click behavior.'));
+const PERSONAL_TIME_BRIDGE_ALARM = 'personal-time-bridge';
+async function ensurePersonalTimeBridgeAlarm() {
+  try {
+    if (!await chrome.alarms.get(PERSONAL_TIME_BRIDGE_ALARM)) {
+      await chrome.alarms.create(PERSONAL_TIME_BRIDGE_ALARM, { periodInMinutes: 1 });
+    }
+  } catch { /* Browser alarm support may be unavailable on another target. */ }
+}
+let personalTimeBridgeRun = null;
+function servicePersonalTimeBridgeAlarm() {
+  if (!personalTimeBridgeRun) personalTimeBridgeRun = servicePersonalTimeBridge({
+    getHandle: getPersonalTimeBridgeHandle, store, githubForConfig,
+    readSnapshot: readPersonalTimeSnapshot, writeTransport: writePersonalTimeTransport,
+  }).finally(() => { personalTimeBridgeRun = null; });
+  return personalTimeBridgeRun;
+}
 chrome.runtime.onInstalled.addListener(details => {
   scheduleSync();
   void ensureAgentAlarm().catch(() => {});
+  void ensurePersonalTimeBridgeAlarm();
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
 });
 chrome.action.onClicked.addListener(tab => {
   void toggleActionSurface(tab).catch(() => {});
 });
-chrome.runtime.onStartup.addListener(() => { scheduleSync(); void ensureAgentAlarm().catch(() => {}); });
+chrome.runtime.onStartup.addListener(() => { scheduleSync(); void ensureAgentAlarm().catch(() => {}); void ensurePersonalTimeBridgeAlarm(); });
 chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === PERSONAL_TIME_BRIDGE_ALARM) void servicePersonalTimeBridgeAlarm();
   if (alarm.name === AGENT_ALARM) void scanAgentActivity('alarm').catch(() => {});
   if (alarm.name === 'sync-pending') {
     void syncPendingNow().catch(() => {}).finally(() => pullRemoteNow().catch(() => {}));
@@ -2288,3 +2310,4 @@ chrome.alarms.onAlarm.addListener(alarm => {
 
 scheduleSync();
 void ensureAgentAlarm().catch(() => {});
+void ensurePersonalTimeBridgeAlarm();

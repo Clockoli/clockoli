@@ -1,0 +1,168 @@
+import { activeRecordPath, parseActiveRecord, parseMonthlyRecords, parseMonthlyRecordsPath } from '../domain/work-records.js';
+import { parseTaskIndex, TASK_INDEX_PATH } from '../domain/task-index.js';
+import { parseUserBranchMetadata, USER_METADATA_PATH, userStorageBranch } from './user-storage-branch.js';
+
+const SHA = /^[0-9a-f]{40}$/i;
+const LIMITS = Object.freeze({ maxFiles: 2000, maxBytes: 32 * 1024 * 1024, maxRecords: 100000 });
+
+class TimeSnapshotError extends Error {}
+function fail(code) { const error = new TimeSnapshotError(`Clockoli time snapshot ${code}.`); error.code = `time_snapshot_${code}`; return error; }
+function requireValid(condition, code = 'invalid') { if (!condition) throw fail(code); }
+function limitsFor(budgets) {
+  requireValid(budgets && typeof budgets === 'object' && !Array.isArray(budgets));
+  return Object.fromEntries(Object.entries(LIMITS).map(([key, ceiling]) => {
+    const value = budgets[key] ?? ceiling;
+    requireValid(Number.isSafeInteger(value) && value >= 0 && value <= ceiling, 'budget_exceeded');
+    return [key, value];
+  }));
+}
+function acceptedState(snapshot, destinationId) {
+  requireValid(snapshot?.dataVersion === 5 && snapshot.destinationStates?.entries
+    && typeof snapshot.destinationStates.entries === 'object', 'local_state_unavailable');
+  const state = snapshot.destinationStates.entries[destinationId];
+  requireValid(state && Array.isArray(state.pendingWrites), 'local_state_unavailable');
+  requireValid(!state.pendingWrites.length && snapshot.activeTimer?.destinationId !== destinationId, 'local_work_pending');
+}
+function validConfig(config, github) {
+  const userId = Number(config?.branch?.split('/').at(-1));
+  requireValid(config && Number.isSafeInteger(config.repoId) && config.repoId > 0
+    && Number.isSafeInteger(userId) && userId > 0
+    && config.storageBranchVersion === 1 && config.branchMode === 'custom'
+    && config.branch === userStorageBranch(userId)
+    && typeof config.storageLogin === 'string'
+    && config.owner === github.owner && config.repo === github.repo
+    && config.repoId === github.expectedRepositoryId && config.branch === github.branch
+    && github.branchMode === 'custom', 'configuration_changed');
+  return { repoId: config.repoId, owner: config.owner, repo: config.repo, branch: config.branch,
+    storageLogin: config.storageLogin, storageUserId: userId };
+}
+
+async function readScope(store, destinationId, github) {
+  const configuration = await store.getConfigurationSnapshot(destinationId);
+  const auth = await store.getAuthSnapshot();
+  requireValid(configuration?.destinationId === destinationId
+    && Number.isSafeInteger(configuration.generation) && configuration.generation >= 0
+    && Number.isSafeInteger(auth?.authGeneration) && auth.authGeneration >= 0
+    && auth.configurationGeneration === configuration.generation && auth.auth, 'configuration_changed');
+  return { config: validConfig(configuration.config, github),
+    configurationGeneration: configuration.generation, authGeneration: auth.authGeneration };
+}
+
+async function assertRepositoryIdentity(github, repositoryId) {
+  const repository = await github.assertDestinationReachable();
+  requireValid(repository?.id === repositoryId, 'configuration_changed');
+}
+
+/** Read-only, uncached and bounded. The caller must keep this result inside a privileged context. */
+export async function readPersonalTimeSnapshot({ github, store, destinationId, budgets = {} } = {}) {
+  try {
+    requireValid(typeof destinationId === 'string' && destinationId.length > 0
+      && typeof store?.getConfigurationSnapshot === 'function'
+      && typeof store?.getAuthSnapshot === 'function'
+      && typeof store?.getTrackingSnapshot === 'function'
+      && typeof github?.assertDestinationReachable === 'function'
+      && typeof github?.listTextFilesSnapshot === 'function'
+      && typeof github?.getBlobText === 'function' && typeof github?.request === 'function');
+    const limits = limitsFor(budgets);
+    const scope = await readScope(store, destinationId, github);
+    const config = scope.config;
+    acceptedState(await store.getTrackingSnapshot(), destinationId);
+    await assertRepositoryIdentity(github, config.repoId);
+    const activePath = activeRecordPath(config.storageLogin);
+    // No ETag, range, or local blob cache: a fresh ref read pins the entire tree.
+    const snapshot = await github.listTextFilesSnapshot('times/', {
+      includeActive: TASK_INDEX_PATH, includePaths: [USER_METADATA_PATH, activePath],
+    });
+    requireValid(snapshot && snapshot.notModified === false && SHA.test(snapshot.headSha)
+      && !snapshot.truncated && Array.isArray(snapshot.files), 'incomplete');
+    // The client's text-file projection intentionally omits non-JSONL paths.
+    // Inspect the same pinned tree to reject malformed/hidden storage paths.
+    const base = `/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`;
+    const commit = await github.request(`${base}/git/commits/${snapshot.headSha}`);
+    requireValid(SHA.test(commit?.tree?.sha), 'incomplete');
+    const tree = await github.request(`${base}/git/trees/${commit.tree.sha}?recursive=1`);
+    requireValid(tree && tree.truncated === false && Array.isArray(tree.tree)
+      && tree.tree.length <= limits.maxFiles * 4 + 32, 'incomplete');
+    const treeFiles = tree.tree.filter(item => item?.type === 'blob');
+    for (const item of tree.tree) {
+      requireValid(typeof item?.path === 'string' && ['blob', 'tree'].includes(item.type), 'incomplete');
+      if (item.path.startsWith('times/') || item.path.startsWith('active/')) {
+        requireValid(item.type === 'tree' || item.path === 'times/.gitkeep' || item.path === 'active/.gitkeep'
+          || item.path === activePath || (item.path.startsWith('times/')
+            && parseMonthlyRecordsPath(item.path).user === config.storageLogin), 'invalid');
+      }
+    }
+    const relevant = treeFiles.filter(item => item.path === USER_METADATA_PATH || item.path === TASK_INDEX_PATH
+      || item.path === activePath || item.path.startsWith('times/') && item.path !== 'times/.gitkeep');
+    requireValid(relevant.every(item => item.mode === '100644' || item.mode === '100755'), 'invalid');
+    const files = snapshot.files;
+    requireValid(relevant.length === files.length && relevant.every(item => files.some(file =>
+      file.path === item.path && file.sha === item.sha && file.size === item.size)), 'incomplete');
+    requireValid(files.length <= limits.maxFiles, 'budget_exceeded');
+    const byPath = new Map();
+    let declaredBytes = 0;
+    for (const file of files) {
+      requireValid(typeof file?.path === 'string' && SHA.test(file.sha)
+        && Number.isSafeInteger(file.size) && file.size >= 0 && !byPath.has(file.path), 'incomplete');
+      requireValid(file.path === USER_METADATA_PATH || file.path === TASK_INDEX_PATH || file.path === activePath
+        || (file.path.startsWith('times/') && parseMonthlyRecordsPath(file.path).user === config.storageLogin), 'invalid');
+      declaredBytes += file.size;
+      requireValid(Number.isSafeInteger(declaredBytes) && declaredBytes <= limits.maxBytes, 'budget_exceeded');
+      byPath.set(file.path, file);
+    }
+    requireValid(byPath.has(USER_METADATA_PATH) && byPath.has(TASK_INDEX_PATH), 'incomplete');
+    let actualBytes = 0;
+    const read = async path => {
+      const file = byPath.get(path);
+      const result = await github.getBlobText(path, file.sha);
+      requireValid(result?.path === path && result.sha === file.sha && typeof result.text === 'string', 'incomplete');
+      const bytes = new TextEncoder().encode(result.text).length;
+      actualBytes += bytes;
+      requireValid(actualBytes <= limits.maxBytes, 'budget_exceeded');
+      requireValid(bytes === file.size, 'incomplete');
+      return result.text;
+    };
+    const metadata = parseUserBranchMetadata(await read(USER_METADATA_PATH));
+    requireValid(metadata.id === config.storageUserId && metadata.login === config.storageLogin, 'invalid');
+    const index = parseTaskIndex(await read(TASK_INDEX_PATH), { user: config.storageLogin });
+    requireValid(Object.values(index.tasks).reduce((sum, item) => sum + item.sessionCount, 0) <= limits.maxRecords,
+      'budget_exceeded');
+    const records = [], ids = new Set();
+    for (const path of [...byPath.keys()].filter(path => path.startsWith('times/')).sort()) {
+      const parsed = parseMonthlyRecordsPath(path);
+      const entries = parseMonthlyRecords(await read(path), { user: config.storageLogin, month: parsed.month, path });
+      requireValid(records.length + entries.length <= limits.maxRecords, 'budget_exceeded');
+      for (const entry of entries) {
+        requireValid(!ids.has(entry.id), 'invalid');
+        ids.add(entry.id);
+        records.push(entry);
+      }
+    }
+    const active = byPath.has(activePath) ? parseActiveRecord(await read(activePath), { user: config.storageLogin, path: activePath }) : null;
+    const indexed = new Map();
+    for (const [taskUrl, summary] of Object.entries(index.tasks)) {
+      for (const id of summary.recordIds) indexed.set(id, taskUrl);
+      const matching = records.filter(record => record.taskUrl === taskUrl);
+      requireValid(matching.length === summary.sessionCount
+        && matching.reduce((sum, record) => sum + record.durationSeconds, 0) === summary.totalSeconds, 'invalid');
+      if (summary.titleSourceId) {
+        const source = matching.find(record => record.id === summary.titleSourceId);
+        requireValid(source && source.taskTitle === summary.title
+          && (!summary.titleStartedAt || source.startedAt === summary.titleStartedAt), 'invalid');
+      }
+    }
+    requireValid(records.every(record => indexed.get(record.id) === record.taskUrl), 'invalid');
+    await assertRepositoryIdentity(github, config.repoId);
+    acceptedState(await store.getTrackingSnapshot(), destinationId);
+    const currentScope = await readScope(store, destinationId, github);
+    requireValid(currentScope.configurationGeneration === scope.configurationGeneration
+      && currentScope.authGeneration === scope.authGeneration
+      && JSON.stringify(currentScope.config) === JSON.stringify(config), 'configuration_changed');
+    return { headSha: snapshot.headSha, records: records.map(record => record._record),
+      taskIndex: index, active: active?._record ?? null };
+  } catch (error) {
+    // Neither GitHub/codec exceptions nor their causes are safe for transport.
+    if (error instanceof TimeSnapshotError) throw error;
+    throw fail('unavailable');
+  }
+}
