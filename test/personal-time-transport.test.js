@@ -162,6 +162,25 @@ test('denied read-write permission never creates a generation', async () => {
   assert.equal(root.entries.size, 0);
 });
 
+test('transport failures report only a fixed stage, never exception details', async () => {
+  const messages = [];
+  const previous = console.warn;
+  console.warn = (...parts) => messages.push(parts.join(' '));
+  try {
+    const invalid = fixture();
+    await assert.rejects(write(invalid.root, { snapshot: { ...snapshot, headSha: 'invalid' } }), /transport unavailable/);
+    const blocked = fixture((name, kind) => kind === 'directory' && name === nonce);
+    await assert.rejects(write(blocked.root), /transport unavailable/);
+  } finally {
+    console.warn = previous;
+  }
+  assert.deepEqual(messages, [
+    'Clockoli bridge transport stage: prepare',
+    'Clockoli bridge transport stage: write',
+  ]);
+  assert.equal(messages.join(' ').includes('secret'), false);
+});
+
 test('existing generation or marker never gets overwritten', async () => {
   for (const name of [nonce, `${nonce}.manifest.json`, `${nonce}.complete.json`]) {
     const { root } = fixture();

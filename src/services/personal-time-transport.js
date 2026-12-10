@@ -165,8 +165,10 @@ function prepare(snapshot, scope, request, provisionalActive) {
 
 /** Pure FSA writer. Caller supplies a privileged validated snapshot and selected root; no GitHub, storage, or messaging access. */
 export async function writePersonalTimeTransport({ root, request, snapshot, scope, provisionalActive, beforeComplete, commitMarker } = {}) {
+  let stage = 'prepare';
   try {
     const { files, actors } = prepare(snapshot, scope, request, provisionalActive);
+    stage = 'write';
     valid(beforeComplete === undefined || typeof beforeComplete === 'function');
     valid(commitMarker === undefined || typeof commitMarker === 'function');
     valid(root && typeof root.getDirectoryHandle === 'function' && typeof root.getFileHandle === 'function');
@@ -188,6 +190,7 @@ export async function writePersonalTimeTransport({ root, request, snapshot, scop
     // The orchestrator rechecks the nonce, permissions, configuration and local
     // pending queue after expensive file writes, immediately before publication.
     const marker = `${JSON.stringify({ version: 1, nonce: name, manifestSha256: await digest(manifest) })}\n`;
+    stage = 'completion';
     let published = false;
     const publish = async () => {
       valid(!published);
@@ -200,6 +203,7 @@ export async function writePersonalTimeTransport({ root, request, snapshot, scop
     valid(published);
   } catch {
     // FSA/codec errors can carry private paths, file content, or platform details.
+    console.warn('Clockoli bridge transport stage:', stage);
     throw new Error('Clockoli time transport unavailable.');
   }
 }
