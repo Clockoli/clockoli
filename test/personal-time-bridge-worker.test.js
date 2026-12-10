@@ -4,14 +4,15 @@ import { servicePersonalTimeBridge } from '../src/background/personal-time-bridg
 
 const nonce = 'a'.repeat(32);
 const config = { repoId: 12, owner: 'o', repo: 'r', branch: 'clockoli/users/42', storageLogin: 'alice' };
-function fixture({ request = `${JSON.stringify({ version: 1, nonce })}\n`, permission = 'granted', destinations = { d: config }, pending = false } = {}) {
+function fixture({ request = `${JSON.stringify({ version: 1, nonce })}\n`, permission = 'granted', destinations = { d: config }, pending = false, active = null } = {}) {
   const events = [], entries = new Map([['request.json', request]]);
   const missing = () => Object.assign(new Error('missing'), { name: 'NotFoundError' });
   const root = {
     kind: 'directory', name: 'bridge',
     async queryPermission({ mode }) { events.push('permission'); assert.equal(mode, 'readwrite'); return permission; },
-    async getFileHandle(name) { events.push(`file:${name}`); if (!entries.has(name)) throw missing(); return {
+    async getFileHandle(name, options) { events.push(`file:${name}`); if (!entries.has(name) && !options?.create) throw missing(); return {
       async getFile() { const text = entries.get(name); return { size: new TextEncoder().encode(text).length, text: async () => text }; },
+      async createWritable() { return { async write(text) { entries.set(name, text); }, async close() {} }; },
     }; },
     async getDirectoryHandle(name) { events.push(`dir:${name}`); if (!entries.has(name)) throw missing(); return entries.get(name); },
     async removeEntry(name, options) { events.push(`remove:${name}`); assert.deepEqual(options, undefined); entries.delete(name); },
@@ -19,7 +20,7 @@ function fixture({ request = `${JSON.stringify({ version: 1, nonce })}\n`, permi
   const store = {
     async getConfigurationSnapshot() { events.push('configuration'); return { registry: { defaultDestinationId: 'd', destinations }, config, destinationId: 'd', generation: 2 }; },
     async getAuthSnapshot() { return { auth: {}, authGeneration: 3, configurationGeneration: 2 }; },
-    async getTrackingSnapshot() { events.push('tracking'); return { dataVersion: 5, activeTimer: null, destinationStates: { entries: { d: { pendingWrites: pending ? [{}] : [] } } } }; },
+    async getTrackingSnapshot() { events.push('tracking'); return { dataVersion: 5, activeTimer: active, destinationStates: { entries: { d: { pendingWrites: pending ? [{}] : [] } } } }; },
   };
   const githubForConfig = () => { events.push('github'); return {}; };
   const readSnapshot = async () => { events.push('snapshot'); return { headSha: 'b'.repeat(40) }; };
@@ -46,6 +47,120 @@ test('replays and worker restart skip completed nonce without another GitHub rea
   assert.equal(f.events.filter(x => x === 'github').length, 1);
   assert.equal(f.events.filter(x => x === 'writer').length, 1);
 });
+test('running and idle reads complete once without changing the local timer or request nonce', async () => {
+  for (const active of [null, { destinationId: 'd', id: 'running' }]) {
+    const f = fixture({ active });
+    const before = await f.store.getTrackingSnapshot();
+    assert.deepEqual(await run(f), { status: 'complete' });
+    assert.deepEqual(await run(f), { status: 'complete' });
+    assert.deepEqual(await f.store.getTrackingSnapshot(), before);
+    assert.equal(f.entries.get('request.json'), `${JSON.stringify({ version: 1, nonce })}\n`);
+    assert.equal(f.events.filter(x => x === 'writer').length, 1);
+  }
+});
+test('pending writes and a mid-read timer transition are explicitly retryable without producing output', async () => {
+  const pending = fixture({ pending: true, active: { destinationId: 'd' } });
+  assert.deepEqual(await run(pending), { status: 'retryable', reason: 'local_work_pending' });
+  assert.ok(!pending.events.includes('snapshot'));
+  assert.ok(!pending.events.includes('writer'));
+  const changed = fixture({ active: { destinationId: 'd', id: 'original' } });
+  changed.readSnapshot = async () => {
+    changed.store.getTrackingSnapshot = async () => ({ dataVersion: 5,
+      activeTimer: { destinationId: 'd', id: 'replacement' },
+      destinationStates: { entries: { d: { pendingWrites: [] } } } });
+    return { headSha: 'b'.repeat(40) };
+  };
+  assert.deepEqual(await run(changed), { status: 'retryable', reason: 'local_state_changed' });
+  assert.ok(!changed.events.includes('writer'));
+  assert.equal(changed.entries.has(`${nonce}.complete.json`), false);
+});
+
+test('retryable result is published for the exact pending nonce, then cleared on success', async () => {
+  const f = fixture({ pending: true });
+  assert.deepEqual(await run(f), { status: 'retryable', reason: 'local_work_pending' });
+  assert.deepEqual(JSON.parse(f.entries.get(`${nonce}.retryable.json`)),
+    { version: 1, nonce, status: 'retryable', reason: 'local_work_pending' });
+  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: { destinationId: 'd', id: 'running' },
+    destinationStates: { entries: { d: { pendingWrites: [] } } } });
+  assert.deepEqual(await run(f), { status: 'complete' });
+  assert.equal(f.entries.has(`${nonce}.retryable.json`), false);
+  assert.equal(f.entries.has(`${nonce}.complete.json`), true);
+});
+
+test('a completed marker takes precedence when retryable cleanup fails after publication', async () => {
+  const f = fixture();
+  f.entries.set(`${nonce}.retryable.json`, '{}');
+  const original = f.root.removeEntry;
+  let removals = 0;
+  f.root.removeEntry = async (...args) => {
+    if (++removals === 2) throw new Error('private cleanup failure');
+    return original(...args);
+  };
+  f.writeTransport = async () => {
+    f.events.push('writer');
+    f.entries.set(`${nonce}.retryable.json`, '{}');
+    f.entries.set(`${nonce}.complete.json`, '{}');
+  };
+  assert.deepEqual(await run(f), { status: 'complete' });
+  assert.equal(f.entries.has(`${nonce}.complete.json`), true);
+});
+
+test('same nonce retries after pending writes clear and snapshot read failure does not publish partial output', async () => {
+  const f = fixture({ pending: true });
+  assert.deepEqual(await run(f), { status: 'retryable', reason: 'local_work_pending' });
+  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: { destinationId: 'd', id: 'running' },
+    destinationStates: { entries: { d: { pendingWrites: [] } } } });
+  f.readSnapshot = async () => { throw Object.assign(new Error('private detail'), { code: 'time_snapshot_unavailable' }); };
+  assert.deepEqual(await run(f), { status: 'retryable', reason: 'snapshot_unavailable' });
+  assert.ok(!f.events.includes('writer'));
+  f.readSnapshot = async () => ({ headSha: 'b'.repeat(40) });
+  assert.deepEqual(await run(f), { status: 'complete' });
+  assert.equal(f.events.filter(x => x === 'writer').length, 1);
+  assert.equal(f.entries.get('request.json'), `${JSON.stringify({ version: 1, nonce })}\n`);
+});
+
+test('queued write drained during snapshot is detected by durable tracking revision', async () => {
+  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  let read = 0;
+  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, trackingRevision: ++read === 1 ? 3 : 5,
+    activeTimer: { destinationId: 'd', id: 'running' },
+    destinationStates: { entries: { d: { pendingWrites: [] } } } });
+  assert.deepEqual(await run(f), { status: 'retryable', reason: 'local_state_changed' });
+  assert.equal(f.entries.has(`${nonce}.complete.json`), false);
+  assert.equal(f.entries.has(`${nonce}.retryable.json`), true);
+});
+
+test('accepted Stop while writing prevents completion marker and keeps the nonce retryable', async () => {
+  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  let checked = false;
+  f.writeTransport = async ({ beforeComplete }) => {
+    assert.equal(typeof beforeComplete, 'function');
+    f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: null,
+      destinationStates: { entries: { d: { pendingWrites: [{ operation: 'completeTimer' }] } } } });
+    checked = true;
+    if (await beforeComplete()) f.entries.set(`${nonce}.complete.json`, '{}');
+    else throw Error('retryable');
+  };
+  assert.deepEqual(await run(f), { status: 'retryable', reason: 'unavailable' });
+  assert.equal(checked, true);
+  assert.equal(f.entries.has(`${nonce}.complete.json`), false);
+  assert.equal(f.entries.has(`${nonce}.retryable.json`), true);
+  assert.equal(f.entries.has('request.json'), true);
+});
+
+test('overlapping alarms share one read and one transport, then a later completed nonce is replay-safe', async () => {
+  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  f.readSnapshot = async () => { f.events.push('snapshot'); await gate; return { headSha: 'b'.repeat(40) }; };
+  const first = run(f), second = run(f);
+  release();
+  assert.deepEqual(await Promise.all([first, second]), [{ status: 'complete' }, { status: 'complete' }]);
+  assert.deepEqual(await run(f), { status: 'complete' });
+  assert.equal(f.events.filter(x => x === 'snapshot').length, 1);
+  assert.equal(f.events.filter(x => x === 'writer').length, 1);
+});
+
 test('rechecks request, destination and local writes immediately before writer', async () => {
   for (const change of ['request', 'destination', 'pending']) {
     const f = fixture();

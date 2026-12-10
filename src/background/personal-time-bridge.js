@@ -36,6 +36,27 @@ function scopeFrom(value) {
     || typeof storageLogin !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(storageLogin)) return null;
   return { repoId, branch, storageLogin };
 }
+const retryable = reason => ({ status: 'retryable', reason });
+async function publishRetryable(root, request, reason) {
+  // Only a canonical, still-pending request can receive a status. A complete
+  // generation always takes precedence in the CLI and must never be replaced.
+  if (!root || !request || (await requestFrom(root))?.nonce !== request.nonce
+    || await fileIfPresent(root, `${request.nonce}.complete.json`)) return retryable(reason);
+  const file = await root.getFileHandle(`${request.nonce}.retryable.json`, { create: true });
+  const writable = await file.createWritable();
+  try {
+    await writable.write(`${JSON.stringify({ version: 1, nonce: request.nonce, status: 'retryable', reason })}\n`);
+    await writable.close();
+  } catch (error) {
+    try { await writable.abort?.(); } catch { /* Keep the original failure private. */ }
+    throw error;
+  }
+  return retryable(reason);
+}
+async function clearRetryable(root, request) {
+  if (await fileIfPresent(root, `${request.nonce}.retryable.json`))
+    await root.removeEntry(`${request.nonce}.retryable.json`);
+}
 async function stateFor(store) {
   const [configuration, auth, tracking] = await Promise.all([
     store.getConfigurationSnapshot(), store.getAuthSnapshot(), store.getTrackingSnapshot(),
@@ -44,10 +65,20 @@ async function stateFor(store) {
   const destinationId = configuration?.destinationId;
   if (!scope || tracking?.dataVersion !== 5 || !auth?.auth
     || auth.configurationGeneration !== configuration.generation || !Number.isSafeInteger(auth.authGeneration)
-    || tracking.activeTimer || !tracking.destinationStates?.entries?.[destinationId]
-    || Object.values(tracking.destinationStates.entries).some(state => !Array.isArray(state?.pendingWrites) || state.pendingWrites.length)) return null;
+    || !tracking.destinationStates?.entries?.[destinationId]) return null;
+  if (Object.values(tracking.destinationStates.entries).some(state => !Array.isArray(state?.pendingWrites))) return null;
+  if (Object.values(tracking.destinationStates.entries).some(state => state.pendingWrites.length))
+    return { retryableReason: 'local_work_pending' };
   return { destinationId, config: configuration.config, generation: configuration.generation,
-    authGeneration: auth.authGeneration, scope };
+    authGeneration: auth.authGeneration, scope, activeTimer: JSON.stringify(tracking.activeTimer ?? null),
+    trackingRevision: tracking.trackingRevision ?? 0 };
+}
+function sameState(initial, current) {
+  return current?.scope && current.destinationId === initial.destinationId
+    && current.generation === initial.generation && current.authGeneration === initial.authGeneration
+    && JSON.stringify(current.config) === JSON.stringify(initial.config)
+    && current.activeTimer === initial.activeTimer
+    && current.trackingRevision === initial.trackingRevision;
 }
 
 // Never recurse-delete a directory with unknown content. Only remove known generated
@@ -67,6 +98,8 @@ async function cleanPartial(root, nonce, login) {
         if (!await inspect(child, next)) return false;
         removals.push([dir, entry.name]);
       } else if (entry.kind === 'file' && (next === '.clockoli/tasks.json'
+        || next === '.clockoli/attribution-relationships.json'
+        || next === '.clockoli/provisional-active-context.json'
         || next === `active/${login}.json` || /^times\/\d{4}-\d{2}\//.test(next)
           && next.endsWith(`/${login}.jsonl`))) removals.push([dir, entry.name]);
       else return false;
@@ -80,36 +113,62 @@ async function cleanPartial(root, nonce, login) {
   return true;
 }
 
-export async function servicePersonalTimeBridge({ getHandle, store, githubForConfig, readSnapshot, writeTransport }) {
+const inFlight = new WeakMap();
+export function servicePersonalTimeBridge(options) {
+  const key = options.store;
+  if (inFlight.has(key)) return inFlight.get(key);
+  const run = serviceRequest(options).finally(() => { if (inFlight.get(key) === run) inFlight.delete(key); });
+  inFlight.set(key, run);
+  return run;
+}
+async function serviceRequest({ getHandle, store, githubForConfig, readSnapshot, writeTransport, commitMarker }) {
+  let root, request;
+  const defer = async reason => publishRetryable(root, request, reason);
   try {
-    const root = await getHandle();
+    root = await getHandle();
     if (root?.kind !== 'directory' || root.name !== 'bridge'
       || typeof root.queryPermission !== 'function'
-      || await root.queryPermission({ mode: 'readwrite' }) !== 'granted') return;
-    const request = await requestFrom(root);
-    if (!request || await fileIfPresent(root, `${request.nonce}.complete.json`)) return;
+      || await root.queryPermission({ mode: 'readwrite' }) !== 'granted') return retryable('access_unavailable');
+    request = await requestFrom(root);
+    if (!request) return { status: 'ignored' };
+    if (await fileIfPresent(root, `${request.nonce}.complete.json`)) return { status: 'complete' };
+    await clearRetryable(root, request);
     const initial = await stateFor(store);
-    if (!initial) return;
+    if (!initial?.scope) return defer(initial?.retryableReason ?? 'state_unavailable');
     const github = githubForConfig(initial.config);
-    const snapshot = await readSnapshot({ github, store, destinationId: initial.destinationId });
+    let snapshot;
+    try { snapshot = await readSnapshot({ github, store, destinationId: initial.destinationId }); }
+    catch (error) {
+      return defer(error?.code === 'time_snapshot_local_work_pending' ? 'local_work_pending' : 'snapshot_unavailable');
+    }
     const current = await stateFor(store);
-    if (!current || current.destinationId !== initial.destinationId
-      || current.generation !== initial.generation || current.authGeneration !== initial.authGeneration
-      || JSON.stringify(current.config) !== JSON.stringify(initial.config)
+    if (!sameState(initial, current)
       || await root.queryPermission({ mode: 'readwrite' }) !== 'granted'
       || (await requestFrom(root))?.nonce !== request.nonce
-      || await fileIfPresent(root, `${request.nonce}.complete.json`)) return;
-    if (!await cleanPartial(root, request.nonce, current.scope.storageLogin)) return;
+      || await fileIfPresent(root, `${request.nonce}.complete.json`)) return defer(current?.retryableReason ?? 'local_state_changed');
+    if (!await cleanPartial(root, request.nonce, current.scope.storageLogin)) return defer('partial_output_blocked');
     // Re-read after cleanup as it performs asynchronous FSA operations.
     const final = await stateFor(store);
-    if (!final || final.destinationId !== initial.destinationId
-      || final.generation !== initial.generation || final.authGeneration !== initial.authGeneration
-      || JSON.stringify(final.config) !== JSON.stringify(initial.config)
+    if (!sameState(initial, final)
       || await root.queryPermission({ mode: 'readwrite' }) !== 'granted'
       || (await requestFrom(root))?.nonce !== request.nonce
-      || await fileIfPresent(root, `${request.nonce}.complete.json`)) return;
-    await writeTransport({ root, request, snapshot, scope: final.scope });
+      || await fileIfPresent(root, `${request.nonce}.complete.json`)) return defer(final?.retryableReason ?? 'local_state_changed');
+    const beforeComplete = async () => {
+      const latest = await stateFor(store);
+      return Boolean(sameState(initial, latest)
+        && await root.queryPermission({ mode: 'readwrite' }) === 'granted'
+        && (await requestFrom(root))?.nonce === request.nonce
+        && !await fileIfPresent(root, `${request.nonce}.complete.json`));
+    };
+    await writeTransport({ root, request, snapshot, scope: final.scope,
+      provisionalActive: { destinationId: final.destinationId, timer: JSON.parse(final.activeTimer),
+        trackingRevision: final.trackingRevision }, beforeComplete, commitMarker });
+    // Publication is already durable. A failed cleanup cannot turn a complete
+    // nonce into a retryable one; the CLI gives the marker precedence.
+    try { await clearRetryable(root, request); } catch { /* Marker takes precedence over stale status. */ }
+    return { status: 'complete' };
   } catch {
     // Do not log native paths, record bodies, or credentials; the next alarm retries.
+    try { return await defer('unavailable'); } catch { return retryable('unavailable'); }
   }
 }

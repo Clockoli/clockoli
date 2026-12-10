@@ -52,6 +52,7 @@ test('reads complete monthly, index and active blobs at one pinned head without 
   assert.equal(value.records.length, 1);
   assert.equal(value.records[0].id, entry.id);
   assert.equal(value.active.id, timer.id);
+  assert.deepEqual(value.relationships, { version: 1, nodes: [], edges: [] });
   assert.equal(value.taskIndex.tasks['https://example.com/task'].totalSeconds, 3600);
   assert.deepEqual(f.calls.find(call => call[0] === 'list'), ['list', 'times/', { includeActive: paths.index, includePaths: [paths.metadata, paths.active] }]);
   assert.deepEqual(f.calls.filter(call => call[0] === 'blob').map(call => call.slice(1)),
@@ -90,10 +91,45 @@ test('rejects budgets before and after reads, duplicate records across months an
   await rejected(fixture({}, { snapshot: { files: [...Object.entries(initial).map(([path, text]) => ({ path, sha: BLOB, size: text.length })), { path: 'times/2026-09/bob.jsonl', sha: BLOB }] } }));
 });
 
-test('rejects local accepted or pending state at both boundaries', async () => {
-  for (const local of [() => ({ dataVersion: 5, activeTimer: { destinationId }, destinationStates: { entries: { [destinationId]: { pendingWrites: [] } } } }),
+test('reads only committed records while a local timer runs, retaining remote active context', async () => {
+  const local = () => ({ dataVersion: 5, activeTimer: { destinationId, id: 'local-unsynced' },
+    destinationStates: { entries: { [destinationId]: { pendingWrites: [] } } } });
+  const value = await read(fixture({}, { local }));
+  assert.deepEqual(value.records.map(record => record.id), [entry.id]);
+  assert.equal(value.active.id, timer.id);
+  assert.equal(value.records.some(record => record.id === 'local-unsynced'), false);
+});
+
+test('integrates authoritative GitHub closing references into a committed candidate-only snapshot', async () => {
+  const issue = 'https://github.com/acme/foo/issues/123';
+  const pr = 'https://github.com/acme/foo/pull/124';
+  const make = (url, id) => buildActiveTimer({ user: 'alice', id, actor: timer.actor, producer: timer.producer,
+    taskUrl: url, taskTitle: 'Task', startedAt: timer.startedAt, entryDate: '2026-08-18', timezone: 'UTC' });
+  const entries = [buildEntry({ active: make(issue, '01K2ABCDEF0123456789ABCDE1'), endedAt: '2026-08-18T16:00:00.000Z' }),
+    buildEntry({ active: make(pr, '01K2ABCDEF0123456789ABCDE2'), endedAt: '2026-08-18T16:00:00.000Z' })];
+  const index = { version: 1, storageLogin: 'alice', tasks: Object.fromEntries(entries.map(item =>
+    [item.taskUrl, { totalSeconds: 3600, sessionCount: 1, recordIds: [item.id] }])) };
+  const f = fixture({ [paths.monthly]: serializeMonthlyRecords(entries), [paths.index]: serializeTaskIndex(index) });
+  const original = f.github.request;
+  f.github.request = async (path, options) => path === '/graphql'
+    ? { data: { r0: { pullRequest: { url: pr, closingIssuesReferences: {
+      pageInfo: { hasNextPage: false }, nodes: [{ url: issue }] } } } } }
+    : original(path, options);
+  const result = await read(f);
+  assert.deepEqual(result.relationships.edges.map(({ from, to, kind, verified }) => ({ from, to, kind, verified })),
+    [{ from: pr, to: issue, kind: 'references', verified: true }]);
+});
+
+test('rejects pending state at both boundaries, including a pending stop while locally idle', async () => {
+  for (const local of [
     () => ({ dataVersion: 5, activeTimer: null, destinationStates: { entries: { [destinationId]: { pendingWrites: [{}] } } } }),
-    reads => ({ dataVersion: 5, activeTimer: reads === 2 ? { destinationId } : null, destinationStates: { entries: { [destinationId]: { pendingWrites: [] } } } })]) await rejected(fixture({}, { local }));
+    reads => ({ dataVersion: 5, activeTimer: { destinationId }, destinationStates: { entries: { [destinationId]: { pendingWrites: reads === 2 ? [{}] : [] } } } })]) await rejected(fixture({}, { local }));
+});
+
+test('rejects accepted-and-drained local writes between read boundaries', async () => {
+  const local = read => ({ dataVersion: 5, activeTimer: null, trackingRevision: read === 1 ? 7 : 9,
+    destinationStates: { entries: { [destinationId]: { pendingWrites: [] } } } });
+  await rejected(fixture({}, { local }));
 });
 
 test('empty completed history and absent active are complete only with an empty validated index', async () => {

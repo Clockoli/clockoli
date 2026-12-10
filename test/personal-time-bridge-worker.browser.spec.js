@@ -96,6 +96,35 @@ globalThis.__readBridgeFixture = async () => {
     const recovered = await freshWorker.evaluate(() => globalThis.__readBridgeFixture());
     expect(recovered).toEqual({ kind: 'directory', name: 'bridge', permission: 'granted',
       fileSize: 22, contents: 'bridge-restart-fixture' });
+    // Exercise the production alarm listener with an isolated OPFS request.
+    // No authenticated destination exists, so it must publish only a retryable
+    // state and must not attempt a GitHub read or a completion marker.
+    const nonce = 'a'.repeat(32);
+    const requestText = `${JSON.stringify({ version: 1, nonce })}\n`;
+    const freshPage = await context.newPage();
+    freshPage.on('pageerror', error => errors.push(`page: ${error.message}`));
+    await freshPage.goto(`chrome-extension://${new URL(workerUrl).host}/src/options/options.html`);
+    await freshPage.evaluate(async text => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('bridge');
+      const writer = await (await folder.getFileHandle('request.json', { create: true })).createWritable();
+      await writer.write(text);
+      await writer.close();
+    }, requestText);
+    await freshWorker.evaluate(() => chrome.alarms.create('personal-time-bridge', { when: Date.now() + 1000 }));
+    await expect.poll(async () => freshPage.evaluate(async name => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('bridge');
+      try { return JSON.parse(await (await folder.getFileHandle(name)).getFile().then(file => file.text())); }
+      catch (error) { if (error?.name === 'NotFoundError') return null; throw error; }
+    }, `${nonce}.retryable.json`), { timeout: 15000 }).toEqual({ version: 1, nonce,
+      status: 'retryable', reason: 'state_unavailable' });
+    const outcome = await freshPage.evaluate(async nonce => {
+      const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle('bridge');
+      let complete = false;
+      try { await folder.getFileHandle(`${nonce}.complete.json`); complete = true; }
+      catch (error) { if (error?.name !== 'NotFoundError') throw error; }
+      return { complete, request: await (await folder.getFileHandle('request.json')).getFile().then(file => file.text()) };
+    }, nonce);
+    expect(outcome).toEqual({ complete: false, request: requestText });
     expect(githubRequests).toEqual([]);
     expect(errors).toEqual([]);
   } finally {

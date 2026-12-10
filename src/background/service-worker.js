@@ -2284,6 +2284,7 @@ function servicePersonalTimeBridgeAlarm() {
   if (!personalTimeBridgeRun) personalTimeBridgeRun = servicePersonalTimeBridge({
     getHandle: getPersonalTimeBridgeHandle, store, githubForConfig,
     readSnapshot: readPersonalTimeSnapshot, writeTransport: writePersonalTimeTransport,
+    commitMarker: publish => acceptanceExecutor.run(() => executor.run(publish)),
   }).finally(() => { personalTimeBridgeRun = null; });
   return personalTimeBridgeRun;
 }

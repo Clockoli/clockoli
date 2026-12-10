@@ -1,6 +1,7 @@
 import { activeRecordPath, parseActiveRecord, parseMonthlyRecords, parseMonthlyRecordsPath } from '../domain/work-records.js';
 import { parseTaskIndex, serializeTaskIndex, TASK_INDEX_PATH } from '../domain/task-index.js';
 import { validatePathSegment } from '../domain/values.js';
+import { encodeProvisionalActiveContext, PROVISIONAL_ACTIVE_CONTEXT_PATH } from './provisional-active-context.js';
 
 const NONCE = /^[0-9a-f]{32}$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -10,6 +11,10 @@ const MAX_RECORDS = 50000;
 const MAX_LINE = 1024 * 1024;
 const MAX_FILES = 2000;
 const MAX_MANIFEST = 256 * 1024;
+const RELATIONSHIP_PATH = '.clockoli/attribution-relationships.json';
+const ISSUE = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+\/issues\/[1-9]\d*$/;
+const PR = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9]\d*$/;
+const UTC_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const encoder = new TextEncoder();
 
 function valid(condition) { if (!condition) throw new Error('invalid'); }
@@ -37,12 +42,13 @@ async function put(root, path, text) {
   try { await writable.write(text); await writable.close(); }
   catch (error) { try { await writable.abort?.(); } catch { /* Preserve the first failure. */ } throw error; }
 }
-function prepare(snapshot, scope, request) {
+function prepare(snapshot, scope, request, provisionalActive) {
   valid(exact(request, ['version', 'nonce']) && request.version === 1 && NONCE.test(request.nonce));
   valid(exact(scope, ['repoId', 'branch', 'storageLogin'])
     && Number.isSafeInteger(scope.repoId) && scope.repoId > 0
     && BRANCH.test(scope.branch) && validatePathSegment(scope.storageLogin, 'login') === scope.storageLogin);
-  valid(exact(snapshot, ['headSha', 'records', 'active', 'taskIndex']) && SHA.test(snapshot.headSha)
+  valid((exact(snapshot, ['headSha', 'records', 'active', 'taskIndex'])
+      || exact(snapshot, ['headSha', 'records', 'active', 'taskIndex', 'relationships'])) && SHA.test(snapshot.headSha)
     && Array.isArray(snapshot.records)
     && snapshot.records.length + (snapshot.active === null ? 0 : 1) <= MAX_RECORDS);
   const login = scope.storageLogin;
@@ -88,6 +94,38 @@ function prepare(snapshot, scope, request) {
     }
   }
   const files = new Map([[TASK_INDEX_PATH, indexText]]);
+  const graph = snapshot.relationships ?? { version: 1, nodes: [], edges: [] };
+  valid(exact(graph, ['version', 'nodes', 'edges']) && graph.version === 1
+    && Array.isArray(graph.nodes) && Array.isArray(graph.edges)
+    && graph.nodes.length <= 128 && graph.edges.length <= 256);
+  const candidates = new Map();
+  for (const record of snapshot.records) {
+    const { kind, url } = record.work_item;
+    if (kind === 'github_issue' && ISSUE.test(url)) candidates.set(url, kind);
+    if (kind === 'github_pr' && PR.test(url)) candidates.set(url, kind);
+  }
+  const seenNodes = new Set(), seenEdges = new Set();
+  for (const node of graph.nodes) {
+    valid(exact(node, ['url', 'body_excerpt', 'metadata_retrieved_at_utc'])
+      && candidates.has(node.url) && !seenNodes.has(node.url)
+      && typeof node.body_excerpt === 'string' && node.body_excerpt.length <= 2400
+      && typeof node.metadata_retrieved_at_utc === 'string' && UTC_STAMP.test(node.metadata_retrieved_at_utc)
+      && Number.isFinite(Date.parse(node.metadata_retrieved_at_utc)));
+    seenNodes.add(node.url);
+  }
+  for (const edge of graph.edges) {
+    valid(exact(edge, ['from', 'to', 'kind', 'first_known_at', 'source', 'verified'])
+      && candidates.get(edge.from) === 'github_pr' && candidates.get(edge.to) === 'github_issue'
+      && edge.kind === 'references' && edge.source === 'github' && edge.verified === true
+      && typeof edge.first_known_at === 'string' && UTC_STAMP.test(edge.first_known_at)
+      && Number.isFinite(Date.parse(edge.first_known_at)));
+    const key = `${edge.from}\u0000${edge.to}\u0000${edge.kind}`;
+    valid(!seenEdges.has(key));
+    seenEdges.add(key);
+  }
+  const relationshipText = `${JSON.stringify(graph)}\n`;
+  valid(encoder.encode(relationshipText).length <= MAX_MANIFEST);
+  files.set(RELATIONSHIP_PATH, relationshipText);
   for (const [path, lines] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const text = `${lines.join('\n')}\n`;
     valid(encoder.encode(text).length <= MAX_BYTES);
@@ -103,6 +141,22 @@ function prepare(snapshot, scope, request) {
     identities.set(JSON.stringify([actor.kind, actor.id, actor.name]),
       { kind: actor.kind, id: actor.id, name: actor.name });
   }
+  if (provisionalActive !== undefined) {
+    valid(exact(provisionalActive, ['destinationId', 'timer', 'trackingRevision']));
+    const context = encodeProvisionalActiveContext({
+      scope: { ...scope, destinationId: provisionalActive.destinationId },
+      localActive: provisionalActive.timer, remoteActive: snapshot.active,
+      completedRecords: snapshot.records,
+      expectedRevision: provisionalActive.trackingRevision,
+      trackingRevision: provisionalActive.trackingRevision,
+    });
+    if (context !== null) {
+      files.set(PROVISIONAL_ACTIVE_CONTEXT_PATH, context);
+      const localActor = JSON.parse(context).local?.actor;
+      if (localActor) identities.set(JSON.stringify([localActor.kind, localActor.id, localActor.name]),
+        { kind: localActor.kind, id: localActor.id, name: localActor.name });
+    }
+  }
   valid(files.size <= MAX_FILES);
   valid([...files].filter(([path]) => path !== TASK_INDEX_PATH).reduce((sum, [, text]) => sum + encoder.encode(text).length, 0) <= MAX_BYTES);
   return { files, actors: [...identities.values()].sort((a, b) =>
@@ -110,9 +164,11 @@ function prepare(snapshot, scope, request) {
 }
 
 /** Pure FSA writer. Caller supplies a privileged validated snapshot and selected root; no GitHub, storage, or messaging access. */
-export async function writePersonalTimeTransport({ root, request, snapshot, scope } = {}) {
+export async function writePersonalTimeTransport({ root, request, snapshot, scope, provisionalActive, beforeComplete, commitMarker } = {}) {
   try {
-    const { files, actors } = prepare(snapshot, scope, request);
+    const { files, actors } = prepare(snapshot, scope, request, provisionalActive);
+    valid(beforeComplete === undefined || typeof beforeComplete === 'function');
+    valid(commitMarker === undefined || typeof commitMarker === 'function');
     valid(root && typeof root.getDirectoryHandle === 'function' && typeof root.getFileHandle === 'function');
     if (root.queryPermission) valid(await root.queryPermission({ mode: 'readwrite' }) === 'granted');
     const name = request.nonce;
@@ -129,7 +185,19 @@ export async function writePersonalTimeTransport({ root, request, snapshot, scop
     await generation.getDirectoryHandle('times', { create: true });
     for (const [path, text] of files) await put(generation, path, text);
     await put(root, `${name}.manifest.json`, manifest);
-    await put(root, `${name}.complete.json`, `${JSON.stringify({ version: 1, nonce: name, manifestSha256: await digest(manifest) })}\n`);
+    // The orchestrator rechecks the nonce, permissions, configuration and local
+    // pending queue after expensive file writes, immediately before publication.
+    const marker = `${JSON.stringify({ version: 1, nonce: name, manifestSha256: await digest(manifest) })}\n`;
+    let published = false;
+    const publish = async () => {
+      valid(!published);
+      if (beforeComplete) valid(await beforeComplete() === true);
+      await put(root, `${name}.complete.json`, marker);
+      published = true;
+    };
+    if (commitMarker) await commitMarker(publish);
+    else await publish();
+    valid(published);
   } catch {
     // FSA/codec errors can carry private paths, file content, or platform details.
     throw new Error('Clockoli time transport unavailable.');

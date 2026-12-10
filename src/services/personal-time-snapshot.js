@@ -1,6 +1,7 @@
 import { activeRecordPath, parseActiveRecord, parseMonthlyRecords, parseMonthlyRecordsPath } from '../domain/work-records.js';
 import { parseTaskIndex, TASK_INDEX_PATH } from '../domain/task-index.js';
 import { parseUserBranchMetadata, USER_METADATA_PATH, userStorageBranch } from './user-storage-branch.js';
+import { acquireVerifiedRelationships } from './personal-time-relationships.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
 const LIMITS = Object.freeze({ maxFiles: 2000, maxBytes: 32 * 1024 * 1024, maxRecords: 100000 });
@@ -21,7 +22,12 @@ function acceptedState(snapshot, destinationId) {
     && typeof snapshot.destinationStates.entries === 'object', 'local_state_unavailable');
   const state = snapshot.destinationStates.entries[destinationId];
   requireValid(state && Array.isArray(state.pendingWrites), 'local_state_unavailable');
-  requireValid(!state.pendingWrites.length && snapshot.activeTimer?.destinationId !== destinationId, 'local_work_pending');
+  // A running timer is provisional context, not a completed repository write.
+  // Pending operations (including a locally accepted Stop) remain unsafe to omit.
+  requireValid(!state.pendingWrites.length, 'local_work_pending');
+  const revision = snapshot.trackingRevision ?? 0;
+  requireValid(Number.isSafeInteger(revision) && revision >= 0, 'local_state_unavailable');
+  return revision;
 }
 function validConfig(config, github) {
   const userId = Number(config?.branch?.split('/').at(-1));
@@ -66,7 +72,7 @@ export async function readPersonalTimeSnapshot({ github, store, destinationId, b
     const limits = limitsFor(budgets);
     const scope = await readScope(store, destinationId, github);
     const config = scope.config;
-    acceptedState(await store.getTrackingSnapshot(), destinationId);
+    const trackingRevision = acceptedState(await store.getTrackingSnapshot(), destinationId);
     await assertRepositoryIdentity(github, config.repoId);
     const activePath = activeRecordPath(config.storageLogin);
     // No ETag, range, or local blob cache: a fresh ref read pins the entire tree.
@@ -152,14 +158,16 @@ export async function readPersonalTimeSnapshot({ github, store, destinationId, b
       }
     }
     requireValid(records.every(record => indexed.get(record.id) === record.taskUrl), 'invalid');
+    const relationships = await acquireVerifiedRelationships({ github, records: records.map(record => record._record) });
     await assertRepositoryIdentity(github, config.repoId);
-    acceptedState(await store.getTrackingSnapshot(), destinationId);
+    requireValid(acceptedState(await store.getTrackingSnapshot(), destinationId) === trackingRevision,
+      'local_work_pending');
     const currentScope = await readScope(store, destinationId, github);
     requireValid(currentScope.configurationGeneration === scope.configurationGeneration
       && currentScope.authGeneration === scope.authGeneration
       && JSON.stringify(currentScope.config) === JSON.stringify(config), 'configuration_changed');
     return { headSha: snapshot.headSha, records: records.map(record => record._record),
-      taskIndex: index, active: active?._record ?? null };
+      taskIndex: index, active: active?._record ?? null, relationships };
   } catch (error) {
     // Neither GitHub/codec exceptions nor their causes are safe for transport.
     if (error instanceof TimeSnapshotError) throw error;
