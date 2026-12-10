@@ -230,7 +230,7 @@
 
   <section id="personal-time-bridge" class="card" aria-labelledby="personal-time-bridge-title">
     <div class="card-heading"><div><h2 id="personal-time-bridge-title">Clockoli CLI bridge</h2><p>Optional local connection to Clockoli CLI. You can connect the folder before GitHub setup.</p></div><span id="personal-time-bridge-status" class="badge" role="status">Not connected</span></div>
-    <p class="help">Select Clockoli CLI's local <code>bridge</code> folder once. When the CLI requests a snapshot, the extension reads your configured personal time branch and writes the complete snapshot to this folder. This requires one configured destination, no running timer, and no pending writes.</p>
+    <p class="help">Select Clockoli CLI's local <code>bridge</code> folder once. When the CLI requests a snapshot, the extension reads your configured personal time branch and writes the complete snapshot to this folder. This requires one configured destination. The read can proceed while a timer is running; pending writes defer the snapshot until they finish.</p>
     <div class="actions">
       <button id="personal-time-bridge-select" type="button">Select bridge folder</button>
       <button id="personal-time-bridge-restore" type="button" class="secondary" hidden>Restore access</button>
