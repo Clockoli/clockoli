@@ -69,8 +69,13 @@ async function stateFor(store) {
   if (Object.values(tracking.destinationStates.entries).some(state => !Array.isArray(state?.pendingWrites))) return null;
   if (Object.values(tracking.destinationStates.entries).some(state => state.pendingWrites.length))
     return { retryableReason: 'local_work_pending' };
+  const active = tracking.activeTimer;
+  if (active !== null && (!active || typeof active !== 'object' || Array.isArray(active)
+    || active.destinationId !== destinationId || !active.record || typeof active.record !== 'object'
+    || Array.isArray(active.record) || active.record.user !== configuration.config.storageLogin)) return null;
   return { destinationId, config: configuration.config, generation: configuration.generation,
     authGeneration: auth.authGeneration, scope, activeTimer: JSON.stringify(tracking.activeTimer ?? null),
+    provisionalTimer: active ? { ...structuredClone(active.record), destinationId } : null,
     trackingRevision: tracking.trackingRevision ?? 0 };
 }
 function sameState(initial, current) {
@@ -161,7 +166,7 @@ async function serviceRequest({ getHandle, store, githubForConfig, readSnapshot,
         && !await fileIfPresent(root, `${request.nonce}.complete.json`));
     };
     await writeTransport({ root, request, snapshot, scope: final.scope,
-      provisionalActive: { destinationId: final.destinationId, timer: JSON.parse(final.activeTimer),
+      provisionalActive: { destinationId: final.destinationId, timer: final.provisionalTimer,
         trackingRevision: final.trackingRevision }, beforeComplete, commitMarker });
     // Publication is already durable. A failed cleanup cannot turn a complete
     // nonce into a retryable one; the CLI gives the marker precedence.

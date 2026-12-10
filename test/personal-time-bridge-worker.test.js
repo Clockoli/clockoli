@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { servicePersonalTimeBridge } from '../src/background/personal-time-bridge.js';
+import { buildActiveTimer } from '../src/domain/records.js';
+import { encodeProvisionalActiveContext } from '../src/services/provisional-active-context.js';
 
 const nonce = 'a'.repeat(32);
 const config = { repoId: 12, owner: 'o', repo: 'r', branch: 'clockoli/users/42', storageLogin: 'alice' };
+const activeEnvelope = id => ({ destinationId: 'd', record: { user: 'alice', id } });
 function fixture({ request = `${JSON.stringify({ version: 1, nonce })}\n`, permission = 'granted', destinations = { d: config }, pending = false, active = null } = {}) {
   const events = [], entries = new Map([['request.json', request]]);
   const missing = () => Object.assign(new Error('missing'), { name: 'NotFoundError' });
@@ -48,7 +51,7 @@ test('replays and worker restart skip completed nonce without another GitHub rea
   assert.equal(f.events.filter(x => x === 'writer').length, 1);
 });
 test('running and idle reads complete once without changing the local timer or request nonce', async () => {
-  for (const active of [null, { destinationId: 'd', id: 'running' }]) {
+  for (const active of [null, activeEnvelope('running')]) {
     const f = fixture({ active });
     const before = await f.store.getTrackingSnapshot();
     assert.deepEqual(await run(f), { status: 'complete' });
@@ -58,15 +61,40 @@ test('running and idle reads complete once without changing the local timer or r
     assert.equal(f.events.filter(x => x === 'writer').length, 1);
   }
 });
+test('real v5 timer envelope is projected into provisional record without mutating it', async () => {
+  const record = buildActiveTimer({ user: 'alice', id: '01K2ABCDEF0123456789ABCDE0',
+    actor: { kind: 'human', id: 'github:42', name: 'alice' },
+    producer: { kind: 'browser_extension', name: 'clockoli-chrome', version: '1' },
+    taskUrl: 'https://example.com/task', taskTitle: 'Task', startedAt: '2026-08-18T15:00:00.000Z',
+    entryDate: '2026-08-18', timezone: 'UTC' });
+  const active = { destinationId: 'd', record };
+  const f = fixture({ active });
+  let observed;
+  f.writeTransport = async ({ provisionalActive, scope }) => {
+    observed = provisionalActive.timer;
+    const context = encodeProvisionalActiveContext({ scope: { ...scope, destinationId: 'd' },
+      localActive: observed, completedRecords: [], expectedRevision: 0, trackingRevision: 0 });
+    assert.equal(JSON.parse(context).local.id, record.id);
+    f.entries.set(`${nonce}.complete.json`, '{}');
+  };
+  assert.deepEqual(await run(f), { status: 'complete' });
+  assert.deepEqual(observed, { ...record, destinationId: 'd' });
+  assert.deepEqual((await f.store.getTrackingSnapshot()).activeTimer, active);
+});
+test('malformed v5 timer envelope is deferred before any privileged read', async () => {
+  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  assert.deepEqual(await run(f), { status: 'retryable', reason: 'state_unavailable' });
+  assert.equal(f.events.includes('snapshot'), false);
+});
 test('pending writes and a mid-read timer transition are explicitly retryable without producing output', async () => {
-  const pending = fixture({ pending: true, active: { destinationId: 'd' } });
+  const pending = fixture({ pending: true, active: activeEnvelope('running') });
   assert.deepEqual(await run(pending), { status: 'retryable', reason: 'local_work_pending' });
   assert.ok(!pending.events.includes('snapshot'));
   assert.ok(!pending.events.includes('writer'));
-  const changed = fixture({ active: { destinationId: 'd', id: 'original' } });
+  const changed = fixture({ active: activeEnvelope('original') });
   changed.readSnapshot = async () => {
     changed.store.getTrackingSnapshot = async () => ({ dataVersion: 5,
-      activeTimer: { destinationId: 'd', id: 'replacement' },
+      activeTimer: activeEnvelope('replacement'),
       destinationStates: { entries: { d: { pendingWrites: [] } } } });
     return { headSha: 'b'.repeat(40) };
   };
@@ -80,7 +108,7 @@ test('retryable result is published for the exact pending nonce, then cleared on
   assert.deepEqual(await run(f), { status: 'retryable', reason: 'local_work_pending' });
   assert.deepEqual(JSON.parse(f.entries.get(`${nonce}.retryable.json`)),
     { version: 1, nonce, status: 'retryable', reason: 'local_work_pending' });
-  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: { destinationId: 'd', id: 'running' },
+  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: activeEnvelope('running'),
     destinationStates: { entries: { d: { pendingWrites: [] } } } });
   assert.deepEqual(await run(f), { status: 'complete' });
   assert.equal(f.entries.has(`${nonce}.retryable.json`), false);
@@ -108,7 +136,7 @@ test('a completed marker takes precedence when retryable cleanup fails after pub
 test('same nonce retries after pending writes clear and snapshot read failure does not publish partial output', async () => {
   const f = fixture({ pending: true });
   assert.deepEqual(await run(f), { status: 'retryable', reason: 'local_work_pending' });
-  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: { destinationId: 'd', id: 'running' },
+  f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, activeTimer: activeEnvelope('running'),
     destinationStates: { entries: { d: { pendingWrites: [] } } } });
   f.readSnapshot = async () => { throw Object.assign(new Error('private detail'), { code: 'time_snapshot_unavailable' }); };
   assert.deepEqual(await run(f), { status: 'retryable', reason: 'snapshot_unavailable' });
@@ -120,10 +148,10 @@ test('same nonce retries after pending writes clear and snapshot read failure do
 });
 
 test('queued write drained during snapshot is detected by durable tracking revision', async () => {
-  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  const f = fixture({ active: activeEnvelope('running') });
   let read = 0;
   f.store.getTrackingSnapshot = async () => ({ dataVersion: 5, trackingRevision: ++read === 1 ? 3 : 5,
-    activeTimer: { destinationId: 'd', id: 'running' },
+    activeTimer: activeEnvelope('running'),
     destinationStates: { entries: { d: { pendingWrites: [] } } } });
   assert.deepEqual(await run(f), { status: 'retryable', reason: 'local_state_changed' });
   assert.equal(f.entries.has(`${nonce}.complete.json`), false);
@@ -131,7 +159,7 @@ test('queued write drained during snapshot is detected by durable tracking revis
 });
 
 test('accepted Stop while writing prevents completion marker and keeps the nonce retryable', async () => {
-  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  const f = fixture({ active: activeEnvelope('running') });
   let checked = false;
   f.writeTransport = async ({ beforeComplete }) => {
     assert.equal(typeof beforeComplete, 'function');
@@ -149,7 +177,7 @@ test('accepted Stop while writing prevents completion marker and keeps the nonce
 });
 
 test('overlapping alarms share one read and one transport, then a later completed nonce is replay-safe', async () => {
-  const f = fixture({ active: { destinationId: 'd', id: 'running' } });
+  const f = fixture({ active: activeEnvelope('running') });
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   f.readSnapshot = async () => { f.events.push('snapshot'); await gate; return { headSha: 'b'.repeat(40) }; };
