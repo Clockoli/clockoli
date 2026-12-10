@@ -43,38 +43,43 @@ async function put(root, path, text) {
   catch (error) { try { await writable.abort?.(); } catch { /* Preserve the first failure. */ } throw error; }
 }
 function prepare(snapshot, scope, request, provisionalActive) {
-  valid(exact(request, ['version', 'nonce']) && request.version === 1 && NONCE.test(request.nonce));
-  valid(exact(scope, ['repoId', 'branch', 'storageLogin'])
+  let validationStep = 0;
+  const check = condition => {
+    validationStep++;
+    if (!condition) throw Object.assign(new Error('invalid'), { bridgeValidationStep: validationStep });
+  };
+  check(exact(request, ['version', 'nonce']) && request.version === 1 && NONCE.test(request.nonce));
+  check(exact(scope, ['repoId', 'branch', 'storageLogin'])
     && Number.isSafeInteger(scope.repoId) && scope.repoId > 0
     && BRANCH.test(scope.branch) && validatePathSegment(scope.storageLogin, 'login') === scope.storageLogin);
-  valid((exact(snapshot, ['headSha', 'records', 'active', 'taskIndex'])
+  check((exact(snapshot, ['headSha', 'records', 'active', 'taskIndex'])
       || exact(snapshot, ['headSha', 'records', 'active', 'taskIndex', 'relationships'])) && SHA.test(snapshot.headSha)
     && Array.isArray(snapshot.records)
     && snapshot.records.length + (snapshot.active === null ? 0 : 1) <= MAX_RECORDS);
   const login = scope.storageLogin;
   const indexText = serializeTaskIndex(snapshot.taskIndex);
   const index = parseTaskIndex(indexText, { user: login });
-  valid(encoder.encode(indexText).length <= MAX_BYTES);
+  check(encoder.encode(indexText).length <= MAX_BYTES);
   const groups = new Map(), identities = new Map(), recordIds = new Set(), summaries = new Map();
   const indexedIds = new Map();
   for (const [url, summary] of Object.entries(index.tasks)) {
     for (const id of summary.recordIds) indexedIds.set(id, url);
   }
   for (const record of snapshot.records) {
-    valid(record && typeof record === 'object' && !Array.isArray(record)
+    check(record && typeof record === 'object' && !Array.isArray(record)
       && typeof record.activity?.local_date === 'string');
     const path = `times/${record.activity.local_date.slice(0, 7)}/${login}.jsonl`;
     parseMonthlyRecordsPath(path);
     const line = JSON.stringify(record);
-    valid(typeof line === 'string' && encoder.encode(line).length <= MAX_LINE);
+    check(typeof line === 'string' && encoder.encode(line).length <= MAX_LINE);
     const parsed = parseMonthlyRecords(`${line}\n`, { path, user: login })[0];
-    valid(!recordIds.has(parsed.id));
+    check(!recordIds.has(parsed.id));
     recordIds.add(parsed.id);
-    valid(indexedIds.get(parsed.id) === parsed.taskUrl);
+    check(indexedIds.get(parsed.id) === parsed.taskUrl);
     const group = summaries.get(parsed.taskUrl) ?? { count: 0, seconds: 0, records: new Map() };
     group.count++;
     group.seconds += parsed.durationSeconds;
-    valid(Number.isSafeInteger(group.seconds));
+    check(Number.isSafeInteger(group.seconds));
     group.records.set(parsed.id, record);
     summaries.set(parsed.taskUrl, group);
     if (!groups.has(path)) groups.set(path, []);
@@ -83,19 +88,19 @@ function prepare(snapshot, scope, request, provisionalActive) {
     identities.set(JSON.stringify([actor.kind, actor.id, actor.name]),
       { kind: actor.kind, id: actor.id, name: actor.name });
   }
-  valid(Object.values(index.tasks).reduce((count, summary) => count + summary.sessionCount, 0) === recordIds.size);
+  check(Object.values(index.tasks).reduce((count, summary) => count + summary.sessionCount, 0) === recordIds.size);
   for (const [url, summary] of Object.entries(index.tasks)) {
     const group = summaries.get(url);
-    valid(group && group.count === summary.sessionCount && group.seconds === summary.totalSeconds);
+    check(group && group.count === summary.sessionCount && group.seconds === summary.totalSeconds);
     if (summary.titleSourceId) {
       const source = group.records.get(summary.titleSourceId);
-      valid(source && source.work_item.title === summary.title
+      check(source && source.work_item.title === summary.title
         && (!summary.titleStartedAt || source.activity.started_at === summary.titleStartedAt));
     }
   }
   const files = new Map([[TASK_INDEX_PATH, indexText]]);
   const graph = snapshot.relationships ?? { version: 1, nodes: [], edges: [] };
-  valid(exact(graph, ['version', 'nodes', 'edges']) && graph.version === 1
+  check(exact(graph, ['version', 'nodes', 'edges']) && graph.version === 1
     && Array.isArray(graph.nodes) && Array.isArray(graph.edges)
     && graph.nodes.length <= 128 && graph.edges.length <= 256);
   const candidates = new Map();
@@ -106,7 +111,7 @@ function prepare(snapshot, scope, request, provisionalActive) {
   }
   const seenNodes = new Set(), seenEdges = new Set();
   for (const node of graph.nodes) {
-    valid(exact(node, ['url', 'body_excerpt', 'metadata_retrieved_at_utc'])
+    check(exact(node, ['url', 'body_excerpt', 'metadata_retrieved_at_utc'])
       && candidates.has(node.url) && !seenNodes.has(node.url)
       && typeof node.body_excerpt === 'string' && node.body_excerpt.length <= 2400
       && typeof node.metadata_retrieved_at_utc === 'string' && UTC_STAMP.test(node.metadata_retrieved_at_utc)
@@ -114,35 +119,35 @@ function prepare(snapshot, scope, request, provisionalActive) {
     seenNodes.add(node.url);
   }
   for (const edge of graph.edges) {
-    valid(exact(edge, ['from', 'to', 'kind', 'first_known_at', 'source', 'verified'])
+    check(exact(edge, ['from', 'to', 'kind', 'first_known_at', 'source', 'verified'])
       && candidates.get(edge.from) === 'github_pr' && candidates.get(edge.to) === 'github_issue'
       && edge.kind === 'references' && edge.source === 'github' && edge.verified === true
       && typeof edge.first_known_at === 'string' && UTC_STAMP.test(edge.first_known_at)
       && Number.isFinite(Date.parse(edge.first_known_at)));
     const key = `${edge.from}\u0000${edge.to}\u0000${edge.kind}`;
-    valid(!seenEdges.has(key));
+    check(!seenEdges.has(key));
     seenEdges.add(key);
   }
   const relationshipText = `${JSON.stringify(graph)}\n`;
-  valid(encoder.encode(relationshipText).length <= MAX_MANIFEST);
+  check(encoder.encode(relationshipText).length <= MAX_MANIFEST);
   files.set(RELATIONSHIP_PATH, relationshipText);
   for (const [path, lines] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const text = `${lines.join('\n')}\n`;
-    valid(encoder.encode(text).length <= MAX_BYTES);
+    check(encoder.encode(text).length <= MAX_BYTES);
     files.set(path, text);
   }
   if (snapshot.active !== null) {
     const path = activeRecordPath(login);
     const text = `${JSON.stringify(snapshot.active, null, 2)}\n`;
     const parsed = parseActiveRecord(text, { path, user: login });
-    valid(!recordIds.has(parsed.id) && encoder.encode(text).length <= MAX_LINE + 1);
+    check(!recordIds.has(parsed.id) && encoder.encode(text).length <= MAX_LINE + 1);
     files.set(path, text);
     const actor = snapshot.active.actor;
     identities.set(JSON.stringify([actor.kind, actor.id, actor.name]),
       { kind: actor.kind, id: actor.id, name: actor.name });
   }
   if (provisionalActive !== undefined) {
-    valid(exact(provisionalActive, ['destinationId', 'timer', 'trackingRevision']));
+    check(exact(provisionalActive, ['destinationId', 'timer', 'trackingRevision']));
     const context = encodeProvisionalActiveContext({
       scope: { ...scope, destinationId: provisionalActive.destinationId },
       localActive: provisionalActive.timer, remoteActive: snapshot.active,
@@ -157,8 +162,8 @@ function prepare(snapshot, scope, request, provisionalActive) {
         { kind: localActor.kind, id: localActor.id, name: localActor.name });
     }
   }
-  valid(files.size <= MAX_FILES);
-  valid([...files].filter(([path]) => path !== TASK_INDEX_PATH).reduce((sum, [, text]) => sum + encoder.encode(text).length, 0) <= MAX_BYTES);
+  check(files.size <= MAX_FILES);
+  check([...files].filter(([path]) => path !== TASK_INDEX_PATH).reduce((sum, [, text]) => sum + encoder.encode(text).length, 0) <= MAX_BYTES);
   return { files, actors: [...identities.values()].sort((a, b) =>
     JSON.stringify([a.kind, a.id, a.name]).localeCompare(JSON.stringify([b.kind, b.id, b.name]))) };
 }
@@ -201,9 +206,12 @@ export async function writePersonalTimeTransport({ root, request, snapshot, scop
     if (commitMarker) await commitMarker(publish);
     else await publish();
     valid(published);
-  } catch {
+  } catch (error) {
     // FSA/codec errors can carry private paths, file content, or platform details.
     console.warn('Clockoli bridge transport stage:', stage);
+    if (stage === 'prepare' && Number.isSafeInteger(error?.bridgeValidationStep)
+      && error.bridgeValidationStep > 0 && error.bridgeValidationStep < 100000)
+      console.warn('Clockoli bridge validation step:', error.bridgeValidationStep);
     throw new Error('Clockoli time transport unavailable.');
   }
 }

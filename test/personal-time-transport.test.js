@@ -176,6 +176,7 @@ test('transport failures report only a fixed stage, never exception details', as
   }
   assert.deepEqual(messages, [
     'Clockoli bridge transport stage: prepare',
+    'Clockoli bridge validation step: 3',
     'Clockoli bridge transport stage: write',
   ]);
   assert.equal(messages.join(' ').includes('secret'), false);
