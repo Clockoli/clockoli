@@ -209,7 +209,7 @@ test('malformed source quarantines its cursor, preserves other files, and recove
   }
 });
 
-test('Activity shows task matching instead of global workflow; local aggregate remains private', async () => {
+test('Activity has no matching console; local aggregate remains private', async () => {
   await mkdir(scratch, { recursive: true });
   const profile = await mkdtemp(join(scratch, 'clockoli-agent-workflow-'));
   let browser;
@@ -242,7 +242,7 @@ test('Activity shows task matching instead of global workflow; local aggregate r
     const errors = [];
     browser.page.on('pageerror', error => errors.push(error.message));
     await browser.page.goto(`chrome-extension://${new URL(browser.worker.url()).host}/src/times/times.html`);
-    await expect(browser.page.locator('#agent-matching')).toBeVisible();
+    await expect(browser.page.locator('#agent-matching, #agent-show-unmatched, #semantic-matching-controls')).toHaveCount(0);
     await expect(browser.page.locator('#agent-workflow')).toHaveCount(0);
     await expect(browser.page.locator('#agent-matching-threshold')).toHaveCount(0);
     const data = await browser.page.evaluate(() => chrome.runtime.sendMessage({
@@ -326,96 +326,7 @@ test('daily matching re-reads only observed journals and exposes per-task decisi
     expect(JSON.stringify(outcome.result)).not.toContain('PRIVATE_PROMPT');
     expect(JSON.stringify(outcome.result)).not.toContain('realistic-turn-');
     await browser.page.goto(`chrome-extension://${new URL(browser.worker.url()).host}/src/times/times.html`);
-    await expect(browser.page.locator('#agent-matching')).toBeVisible();
-    await browser.page.locator('#agent-matching-date').fill('2026-11-25');
-    await browser.page.locator('#agent-matching-run').click();
-    // Fresh profile has no configured time repository; no invented matches.
-    await expect(browser.page.locator('#agent-matching-status')).toContainText('Task history incomplete');
-    await expect(browser.page.locator('#agent-matching-export')).toBeEnabled();
-    await expect(browser.page.locator('#agent-matching-results')).toContainText('No tracked entries');
-    await browser.page.locator('#semantic-matching-controls summary').click();
-    await browser.page.locator('#semantic-prepare').click();
-    await expect(browser.page.locator('#semantic-status')).toContainText('0 request(s) prepared');
-    await expect(browser.page.locator('#semantic-run')).toBeDisabled();
-    expect(await browser.page.locator('#semantic-provider option').count()).toBe(3);
-
-    // Exercise the actual Activity renderer with the populated diagnostic
-    // response from real local fixture journals, not just an empty task list.
-    // Also model a worker that returns raw rows but no derived observedTimeline.
-    const withoutDerivedTimeline = {
-      ...outcome.result,
-      tasks: outcome.result.tasks.map(({ observedTimeline, ...task }) => task),
-    };
-    const errors = [];
-    browser.page.on('pageerror', error => errors.push(error.message));
-    await browser.page.evaluate(fixture => {
-      const original = chrome.runtime.sendMessage.bind(chrome.runtime);
-      chrome.runtime.sendMessage = (message, ...args) => {
-        if (message?.type === 'AGENT_MATCHING_DIAGNOSTICS') {
-          const callback = args.at(-1);
-          if (typeof callback === 'function') {
-            queueMicrotask(() => callback({ ok: true, data: fixture }));
-            return;
-          }
-          return Promise.resolve({ ok: true, data: fixture });
-        }
-        return original(message, ...args);
-      };
-    }, withoutDerivedTimeline);
-    await browser.page.locator('#agent-matching-run').click();
-    await expect(browser.page.locator('#agent-matching-status')).toContainText('3 turns within tracked entries');
-    await expect(browser.page.locator('#agent-entry-debug')).not.toHaveAttribute('open','');
-    await browser.page.locator('#agent-entry-debug > summary').click();
-    await expect(browser.page.locator('.agent-entry-card')).toHaveCount(1);
-    await expect(browser.page.locator('.agent-entry-sequence .is-ai')).toHaveCount(3);
-    await expect(browser.page.locator('.agent-task-turn')).toHaveCount(3);
-    await expect(browser.page.locator('.agent-task-turn.is-unassigned')).toHaveCount(1);
-    await expect(browser.page.locator('.agent-task-turn.is-matched')).toHaveCount(2);
-    await expect(browser.page.locator('.agent-entry-kpis')).toContainText('9s');
-    await expect(browser.page.locator('.agent-entry-kpis')).toContainText('AI turn coverage');
-    await expect(browser.page.locator('.agent-entry-card .agent-match-row')).toHaveCount(3);
-    await expect(browser.page.locator('#agent-matching-export')).toBeEnabled();
-    expect(errors).toEqual([]);
-
-    // Exercise the actual Calendar adapter with a long unassigned interval,
-    // a short proposed match, an out-of-entry turn and the display toggle.
-    const overlay = await browser.page.evaluate(async () => {
-      const host = document.createElement('div');
-      host.style.cssText='width:1000px;height:650px;position:relative';
-      document.body.append(host);
-      const start=new Date(2026,10,25,12).getTime(), end=start+4*3600000;
-      const url='https://github.com/example/buddy/issues/679';
-      const api=globalThis.ClockoliTaskTimeline.createTimeline(host,{
-        items:[{id:'test-entry',url,title:'Fixture issue',startedAt:start,endedAt:end}],
-        now:end+3600000, domainStart:start-12*3600000,
-        viewMode:'calendar',weeklyCalendar:true,activityPage:true,
-      });
-      api.setCalendarDate(start);
-      const activity={entries:[{url,start,end,segments:[
-        {start:start-3600000,end:start+3*3600000,matched:false},
-        {start:start+60000,end:start+120000,matched:true},
-        {start:end+1000,end:end+10000,matched:false},
-      ]}],showUnmatched:true};
-      api.setAgentActivity(activity);
-      const read=()=>[...api.__timeline.shadow.querySelectorAll('.calendar-task .clockoli-ai-segment')].map(el=>({
-        start:Number(el.dataset.start),end:Number(el.dataset.end),matched:el.classList.contains('is-matched'),
-        top:parseFloat(el.style.top),height:parseFloat(el.style.height),cardHeight:el.closest('.calendar-task').clientHeight,
-      }));
-      const all=read();
-      api.setAgentActivity({...activity,showUnmatched:false});
-      const matched=read();
-      api.setAgentActivity(null);
-      const cleared=read();
-      api.destroy();host.remove();
-      return {start,end,all,matched,cleared};
-    });
-    expect(overlay.all).toHaveLength(2);
-    expect(overlay.all[0]).toMatchObject({start:overlay.start,end:overlay.start+3*3600000,matched:false});
-    expect(overlay.all.every(s=>s.start>=overlay.start&&s.end<=overlay.end&&s.top>=0&&s.top+s.height<=s.cardHeight+0.01)).toBe(true);
-    expect(overlay.matched).toHaveLength(1);
-    expect(overlay.matched[0].matched).toBe(true);
-    expect(overlay.cleared).toHaveLength(0);
-
+    await expect(browser.page.locator('#agent-matching, #agent-show-unmatched, #semantic-matching-controls')).toHaveCount(0);
   } finally {
     await browser?.context.close().catch(() => {});
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
