@@ -25,6 +25,7 @@ const EXTENSION_MESSAGES = new Set([
   'CLEAR_LOCAL_CONFIGURATION', 'MERGE_TASKS', 'GET_ADDON_SETTINGS', 'SET_ADDON_ENABLED',
   'GET_CLOCKIFY_MIGRATION_PREVIEW', 'GET_CLOCKIFY_MIGRATION_SUGGESTIONS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'CONFIRM_CLOCKIFY_MIGRATION', 'RESTORE_CLOCKIFY_MIGRATION_PREVIEW', 'INVITE_MIGRATED_USER',
   'CLEANUP_CLOCKIFY_TEST_IMPORTS', 'DELETE_ALL_CLOCKOLI_RECORDS',
+  'GET_TASK_WORK',
   'AGENT_COLLECTOR_STATUS', 'AGENT_COLLECTOR_CONTROL', 'AGENT_WORKFLOW_SUMMARY', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY',
 ]);
 const COMPLETED_MUTATION_MESSAGES = new Set([
@@ -62,6 +63,13 @@ export function assertMessageAllowed(type, sender, extensionOrigin) {
     throw new Error(`Message ${type} is not allowed from this sender`);
   }
   return context.kind;
+}
+
+export function taskWorkRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'GET_TASK_WORK' || Object.keys(message).length !== 1 ||
+      assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
+      !['src/times/times.html', 'src/tasks/tasks.html'].some(path => sender.url === extensionOrigin + path))
+    throw new Error('Invalid task work request');
 }
 
 export function agentMatchingStatusRequest(message, sender, extensionOrigin) {

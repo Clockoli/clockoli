@@ -254,3 +254,25 @@ An unpacked extension does not update automatically. After pulling changes, sele
 - Report bugs and request features in [GitHub Issues](https://github.com/clockoli/clockoli/issues).
 - Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 - For anything else, email [contact@clockoli.com](mailto:contact@clockoli.com).
+
+### Local task resources
+
+In Settings, connect the **Clockoli CLI bridge** folder. After an authorized
+attribution sync, Activity and Top tasks can read the last seven local dates
+of attributed work. To rebuild the view from saved matches and a recent
+complete browser snapshot, use `clockoli attribution calendar`. This local
+command neither contacts a model nor changes a timer.
+
+Click a daily total or the 6 px strip on the right of a calendar day.
+A solid segment shows a measured run in the task color. A hollow point marks
+an event with unknown duration. A dash indicates no measurement. The badge
+on a human entry only covers overlapping work on that same task. Task details
+show completed human entries, agent execution, elapsed time and measured
+tokens for the indicated period. Shared runs count once in a daily total.
+Parallel execution can exceed elapsed time.
+
+The extension reads only `task-work.v1.json` from the existing local bridge
+with read permission. No model key or agent folder is needed for this view.
+It requires a single matching destination, branch and login. Missing, stale
+(over 24 hours), malformed and out-of-scope files are ignored. This partial
+view excludes unmatched activity, matching costs, raw prompts and logs.

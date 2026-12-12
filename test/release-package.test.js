@@ -141,6 +141,8 @@ const EXPECTED_RUNTIME_INVENTORY = [
   'src/ui/pending-navigation.js',
   'src/ui/running-status.js',
   'src/ui/task-search.js',
+  'src/ui/task-work.css',
+  'src/ui/task-work.js',
   'src/ui/theme.js',
   'src/ui/tracking-card.js',
   'src/ui/weekly-summary.js',

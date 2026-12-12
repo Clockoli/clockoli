@@ -183,7 +183,6 @@
     @media(prefers-color-scheme:dark) { .clockoli-github-favicon { filter:var(--clockoli-github-favicon-filter,brightness(0) invert(1)) } }
     /* A 12px description only fits blocks taller than the title and time lines. */
     .calendar-task { container-type: size; }
-    .calendar-task.clockoli-has-ai .calendar-task-name,.calendar-task.clockoli-has-ai .calendar-task-time { margin-right:14px; }
     @container (max-height: 63px) { .clockoli-calendar-description { display:none !important; } }
     @container (max-height: 35px) { .calendar-task-time { display:none; } }
     .calendar-day-tracked { font-size: 12px; font-weight: 400; }
@@ -294,6 +293,7 @@
     let deferredUpdate = null;
     let deferredFlushTimer = null;
     let timelineApi = null;
+    let workView = null;
 
     const style = document.createElement('style');
     style.dataset.clockoliTaskTimeline = 'true';
@@ -968,6 +968,7 @@
         }
       }
       if (typeof renderEmptyCalendarDays === 'function') renderEmptyCalendarDays();
+      workView?.render(timeline, resolveColor, sourceItem);
     }
 
     function resizeDescription(field) {
@@ -1023,6 +1024,10 @@
       }
       const label = `${values[0]} – ${values[1]} · ${values[2]}`;
       if (time.textContent !== label) time.textContent = label;
+      if (workView && !primary.querySelector('.work-open')) {
+        const details = workView.details(item.url);
+        if (details) primary.append(details);
+      }
     }
 
     function renderActions() {
@@ -1471,6 +1476,12 @@
       setCalendarRange(range) { timeline.setCalendarRange(range); },
       shiftCalendar(direction) { timeline.shiftCalendar(direction); },
       getCalendarRange() { return timeline.getCalendarRange(); },
+      setTaskWork(view) {
+        workView = view;
+        timeline.detailsInfo.querySelector('.work-open')?.remove();
+        styleTasks();
+        renderActions();
+      },
       __timeline: timeline,
     };
     return timelineApi;

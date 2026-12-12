@@ -1,3 +1,5 @@
+import { normalizeTaskUrl } from '../domain/values.js';
+
 // Privileged, alarm-only bridge orchestration. No runtime message exposes the folder or snapshot.
 const NONCE = /^[0-9a-f]{32}$/;
 const REQUEST_LIMIT = 128;
@@ -176,4 +178,67 @@ async function serviceRequest({ getHandle, store, githubForConfig, readSnapshot,
     // Do not log native paths, record bodies, or credentials; the next alarm retries.
     try { return await defer('unavailable'); } catch { return retryable('unavailable'); }
   }
+}
+
+// Only a bounded, task-scoped projection can reach the two trusted pages.
+// The sender cannot choose a path or retrieve arbitrary bridge contents.
+const WORK_LIMIT = 2 * 1024 * 1024;
+const natural = n => Number.isSafeInteger(n) && n >= 0;
+const exact = (obj, keys) => obj && !Array.isArray(obj) && typeof obj === 'object'
+  && Object.keys(obj).sort().join(',') === keys;
+
+function validCounters(row) {
+  if (!['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].every(k => row[k] === null || natural(row[k]))) return false;
+  if (row.tokens === null) return true;
+  // Both CLI adapters remove inclusive cache reads before exporting input.
+  // Claude already includes cache creation. Reasoning is part of output.
+  const parts = [row.input, row.cached, row.output];
+  if (row.agent === 'hermes') parts.push(row.write);
+  return row.agent !== 'opencode' && parts.every(natural) && parts.reduce((a, b) => a + b, 0) === row.tokens;
+}
+
+function taskProjection(data, scope) {
+  if (!exact(data, 'branch,from,generated,login,repo,tasks,version,work') || data.version !== 1 ||
+      data.repo !== scope.repoId || data.branch !== scope.branch || data.login !== scope.storageLogin) return null;
+  const { generated, from, tasks, work } = data;
+  if (!natural(generated) || !natural(from) || generated <= from || generated - from > 8 * 86400000 ||
+      generated > Date.now() || Date.now() - generated > 86400000 ||
+      !Array.isArray(tasks) || !Array.isArray(work) || !work.length || work.length > 8192 || tasks.length > 2048) return null;
+  const urls = new Set();
+  for (const task of tasks) {
+    if (!exact(task, 'human,title,url') || normalizeTaskUrl(task.url) !== task.url || urls.has(task.url) ||
+        typeof task.title !== 'string' || task.title.length > 600 || !Array.isArray(task.human) ||
+        !task.human.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(natural) &&
+          pair[0] >= from && pair[1] > pair[0] && pair[1] <= generated)) return null;
+    urls.add(task.url);
+  }
+  const linked = new Set();
+  for (const row of work) {
+    if (!exact(row, 'agent,at,cached,duration,end,input,output,reasoning,request,tasks,tokens,write') ||
+        !['claude', 'codex', 'hermes', 'opencode'].includes(row.agent) || !natural(row.request) || !row.request ||
+        !natural(row.at) || !natural(row.end) || row.at > row.end || row.end < from || row.end >= generated ||
+        !(row.duration === null || natural(row.duration) && row.duration <= row.end) || !validCounters(row) ||
+        !Array.isArray(row.tasks) || !row.tasks.length || row.tasks.length !== new Set(row.tasks).size ||
+        !row.tasks.every(i => natural(i) && i < tasks.length)) return null;
+    for (const id of row.tasks) linked.add(id);
+  }
+  return linked.size === tasks.length ? { generated, from, tasks, work } : null;
+}
+
+export async function readTaskWork({ getHandle, store }) {
+  try {
+    const root = await getHandle();
+    if (root?.kind !== 'directory' || root.name !== 'bridge' ||
+        await root.queryPermission({ mode: 'read' }) !== 'granted') return null;
+    const initial = await stateFor(store);
+    if (!initial?.scope) return null;
+    const file = await (await root.getFileHandle('task-work.v1.json')).getFile();
+    if (!natural(file.size) || file.size > WORK_LIMIT) return null;
+    const raw = await file.text();
+    if (new TextEncoder().encode(raw).length > WORK_LIMIT) return null;
+    const result = taskProjection(JSON.parse(raw), initial.scope);
+    const current = await getHandle();
+    if (root.isSameEntry && (!current || !await root.isSameEntry(current))) return null;
+    return sameState(initial, await stateFor(store)) ? result : null;
+  } catch { return null; }
 }

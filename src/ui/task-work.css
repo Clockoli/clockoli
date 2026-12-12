@@ -1,0 +1,43 @@
+.task-work {
+  box-sizing: border-box;
+  width: min(510px, calc(100% - 32px));
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  padding: 22px 24px;
+  border: 1px solid var(--borderColor-default, #d0d7de);
+  border-radius: 12px;
+  background: var(--bgColor-default, #fff);
+  color: var(--fgColor-default, #1f2328);
+  box-shadow: 0 14px 48px #13233e30;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.task-work::backdrop { background: rgb(16 27 42 / 32%); }
+.task-work h2 { margin: 6px 22px 16px 0; font-size: 17px; font-weight: 600; line-height: 1.35; }
+.task-work .work-close, button.work-open {
+  min-height: 0; padding: 0; background: none; box-shadow: none; border: 0; cursor: pointer;
+  font: inherit; text-align: left; color: var(--fgColor-accent, #0969da);
+}
+button.work-open { display: block; font-size: 12px; margin-top: 4px; }
+button.work-open:hover { text-decoration: underline; }
+.task-work .work-close { float: right; text-align: center; width: 28px; font-size: 22px; color: inherit; line-height: 1; }
+.task-work .work-period, .task-work .work-foot, .work-metrics span {
+  color: var(--fgColor-muted, #59636e); font-size: 12px; margin: 0;
+}
+.task-work .work-selection { font-size: 12px; margin: -6px 0 14px; color: var(--fgColor-accent, #0969da); }
+.task-work .work-foot { margin-top: 16px; }
+.work-metrics {
+  background: var(--bgColor-muted, #f6f8fa); border-radius: 8px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; padding: 12px;
+}
+.work-metrics strong { display: block; font-size: 16px; font-weight: 600; }
+.work-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+.work-line span:last-child { text-align: right; }
+.work-total { border-bottom: 1px solid var(--borderColor-muted, #d8dee4); margin: 12px 0 4px; padding-bottom: 6px; font-weight: 600; }
+.work-event { padding: 9px 0; font-size: 12px; border-bottom: 1px solid var(--borderColor-muted, #d8dee4); }
+.work-event span { color: var(--fgColor-muted, #59636e); }
+.work-event .work-open { margin: 3px 0 2px; font-size: 13px; }
+.work-runs summary { cursor: pointer; font-weight: 600; padding-top: 3px; }
+.work-runs .work-open { padding-left: 12px; font-size: 12px; }
+.work-metrics + .work-line:not(.work-total) { padding: 7px 0 0; }

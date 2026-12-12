@@ -332,3 +332,75 @@ test('daily matching re-reads only observed journals and exposes per-task decisi
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
+
+test('weekly task work keeps the human grid, shows independent runs and opens details', async () => {
+  await mkdir(scratch, { recursive: true });
+  const profile = await mkdtemp(join(scratch, 'clockoli-task-work-'));
+  let browser;
+  try {
+    browser = await open(profile);
+    const { page, worker } = browser;
+    const errors = [];
+    worker.on('console', message => { if (message.type() === 'error') errors.push(message.type()); });
+    page.on('pageerror', error => errors.push(error.message));
+    const denied = await page.evaluate(() => chrome.runtime.sendMessage({ type: 'GET_TASK_WORK' }));
+    expect(denied.ok).toBe(false);
+    await page.goto(`chrome-extension://${new URL(worker.url()).host}/src/times/times.html`);
+    const result = await page.evaluate(async () => {
+      const { calendarWork } = await import(chrome.runtime.getURL('src/ui/task-work.js'));
+      const host = document.createElement('div');
+      host.style.cssText = 'width:1100px;height:650px;position:relative';
+      document.body.append(host);
+      const day = new Date(2026, 10, 25).getTime(), hour = 3600000;
+      const url = 'https://github.com/example/project/issues/1';
+      const api = globalThis.ClockoliTaskTimeline.createTimeline(host, {
+        items: [{ id: 'entry', url, title: 'Example', startedAt: day + 12 * hour, endedAt: day + 16 * hour }],
+        now: day + 22 * hour, domainStart: day - 2 * 86400000, viewMode: 'calendar', weeklyCalendar: true, activityPage: true,
+      });
+      api.setCalendarDate(day);
+      const root = api.__timeline.shadow;
+      const grid = () => [...root.querySelectorAll('.calendar-day-header')].map(el => [el.style.left, el.style.width]);
+      const before = grid();
+      const row = { tasks: [0], request: 1, agent: 'hermes', duration: hour, end: day + 14 * hour,
+        input: 4, cached: 5, output: 3, reasoning: 2, write: 0, tokens: 12 };
+      const data = { from: day, generated: day + 2 * 86400000, tasks: [{ title: 'Example', url, human: [[day + 12 * hour, day + 16 * hour]] }],
+        work: [row, { ...row, end: day + 10 * hour }, { ...row, request: 2, end: day + 32 * hour },
+          { ...row, request: 3, duration: null, end: day + 33 * hour, tokens: null }] };
+      api.setTaskWork(calendarWork(data));
+      const mark = root.querySelector('.work-mark');
+      const card = root.querySelector('.calendar-task');
+      const color = document.createElement('div');
+      color.style.background = card.style.getPropertyValue('--clockoli-task-color');
+      const result = { before, after: grid(), count: root.querySelectorAll('.work-mark').length,
+        same: color.style.backgroundColor === mark.style.backgroundColor, width: mark.getBoundingClientRect().width,
+        independent: root.querySelector('.work-rail[data-day="' + (day + 24 * hour) + '"] .work-mark') !== null,
+        unknown: root.querySelectorAll('.work-point').length, entry: card.querySelector('.work-entry')?.textContent };
+      const header = root.querySelector('.calendar-day-header[data-start="' + day + '"] .work-day');
+      result.clickable = getComputedStyle(header).pointerEvents === 'auto';
+      header.click();
+      api.setTaskWork(calendarWork(null));
+      result.cleared = root.querySelectorAll('.work-mark,.work-day,.work-entry,.work-rail').length;
+      api.destroy();
+      host.remove();
+      return result;
+    });
+    expect(result.before).toHaveLength(7);
+    expect(result.after).toEqual(result.before);
+    expect(result).toMatchObject({ count: 3, width: 6, independent: true, same: true, unknown: 1, entry: 'Human 4:00 · AI 1:00', clickable: true, cleared: 0 });
+    const dialog = page.locator('dialog.task-work[open]');
+    await expect(dialog).toContainText('Outside this task’s tracked time');
+    await expect(dialog.locator('.work-event')).toHaveCount(1);
+    await dialog.locator('.work-runs summary').click();
+    await expect(dialog.locator('.work-runs button')).toHaveCount(2);
+    await dialog.locator('.work-open').first().click();
+    await expect(dialog).toContainText('3h');
+    await expect(dialog).toContainText('AI elapsed outside tracked time2h');
+    await expect(dialog).toContainText('36');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser?.context.close().catch(() => {});
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
