@@ -67,6 +67,14 @@ function elapsedOutside(rows, task, elapsed) {
   return Math.max(0, elapsed - (summarize(overlap).elapsed ?? 0));
 }
 
+function timingSource(row) {
+  if (row.basis === 'derived-prefix') return 'Parent · derived through last event';
+  if (row.basis === 'derived-parent') return 'Parent · derived';
+  if (row.basis === 'event-turn') return 'Derived from turn events';
+  if (row.basis === 'native-turn') return 'Native turn';
+  return row.agent === 'hermes' && row.duration != null ? 'Worker · measured' : '';
+}
+
 function showDetails(data, { task, day, rows, human, interval }) {
   document.querySelector('dialog.task-work')?.close();
   const dialog = node('dialog', 'task-work');
@@ -80,7 +88,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
   if (interval) {
     const stamp = date(interval.end) + ' · ' + (interval.duration == null
       ? clock(interval.end) + ' · Duration unknown' : clock(interval.end - interval.duration) + ' – ' + clock(interval.end));
-    dialog.append(node('p', 'work-selection', [stamp, agents[interval.agent], interval.duration == null ? '' : duration(interval.duration),
+    dialog.append(node('p', 'work-selection', [stamp, agents[interval.agent], timingSource(interval), interval.duration == null ? '' : duration(interval.duration),
       interval.tokens == null ? '' : number(interval.tokens) + ' tokens'].filter(Boolean).join('  ·  ')));
   }
   const metrics = node('div', 'work-metrics');
@@ -98,6 +106,12 @@ function showDetails(data, { task, day, rows, human, interval }) {
   if (task != null && stats.elapsed != null) {
     line('AI elapsed outside tracked time', duration(elapsedOutside(rows, data.tasks[task], stats.elapsed)));
   }
+  const derived = rows.filter(r => r.basis?.startsWith('derived-') || r.basis === 'event-turn');
+  if (derived.length) {
+    line('Derived time included in execution', duration(sum(derived, 'duration')));
+    if (derived.some(r => r.basis === 'derived-prefix'))
+      dialog.append(node('p', 'work-foot', 'Some parent turns end at the last verified event. Later work is unknown.'));
+  }
   line('Measured tokens', number(stats.tokens), true);
   line('Input excluding cache reads', number(stats.input));
   line('Cache reads', number(stats.cached));
@@ -107,7 +121,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
   line('Agent', 'Execution  ·  Tokens', true);
   for (const agent of new Set(rows.map(r => r.agent))) {
     const group = rows.filter(r => r.agent === agent), usage = summarize(group);
-    const workers = group.filter(r => r.duration != null).length;
+    const workers = group.filter(r => !r.basis && r.duration != null).length;
     line(agents[agent] + (agent === 'hermes' ? ' · ' + workers + (workers === 1 ? ' worker' : ' workers') : ''),
       duration(usage.duration) + '  ·  ' + number(usage.tokens));
   }
@@ -124,7 +138,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
       const first = group[0], usage = summarize(group);
       const event = node('div', 'work-event');
       const timing = usage.duration === null ? 'Duration unknown' : duration(usage.duration);
-      event.append(node('span', '', [clock(startOf(first)), agents[first.agent], timing,
+      event.append(node('span', '', [clock(startOf(first)), agents[first.agent], timing, group.length === 1 ? timingSource(first) : '',
         first.tasks.length > 1 ? 'Shared' : '', usage.tokens == null ? '' : number(usage.tokens) + ' tokens'].filter(Boolean).join(' · ')));
       for (const id of first.tasks) {
         const task = data.tasks[id];
@@ -136,9 +150,9 @@ function showDetails(data, { task, day, rows, human, interval }) {
       }
       if (group.length > 1) {
         const runs = node('details', 'work-runs');
-        runs.append(node('summary', '', group.length + ' runs'));
+        runs.append(node('summary', '', group.length + ' intervals'));
         for (const row of group) {
-          const label = [clock(startOf(row)), duration(row.duration), row.tokens == null ? '' : number(row.tokens) + ' tokens'].filter(Boolean).join(' · ');
+          const label = [clock(startOf(row)), duration(row.duration), timingSource(row), row.tokens == null ? '' : number(row.tokens) + ' tokens'].filter(Boolean).join(' · ');
           runs.append(action('work-open', label, 'Run details · ' + label, () => showTask(data, first.tasks[0], row)));
         }
         event.append(runs);
@@ -148,7 +162,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
   }
   const coverage = stats.requests + (stats.requests === 1 ? ' request' : ' requests') +
     (stats.unknown ? ' · ' + stats.unknown + ' with unknown execution time' : '');
-  dialog.append(node('p', 'work-foot', 'Partial coverage · ' + coverage + '. Parallel runs add to execution time and overlap once in elapsed time.'));
+  dialog.append(node('p', 'work-foot', 'Partial coverage · ' + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
   if (stats.shared) dialog.append(node('p', 'work-foot', stats.shared + ' shared operations. Each appears in all linked tasks and counts once in daily totals.'));
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
@@ -244,7 +258,7 @@ export function calendarWork(data) {
       const rows = inRange(visible, start, end);
       const stats = summarize(rows);
       const coverage = start >= data.generated || end <= data.from ? 'Outside the measured period' : 'Partial coverage';
-      const summary = 'Human ' + duration(human) + ' · AI ' + duration(stats.duration) + ' · ' + coverage;
+      const summary = 'Human ' + duration(human) + ' · AI ' + duration(stats.duration) + ' · Elapsed ' + duration(stats.elapsed) + ' · ' + coverage + ' · Exported ' + date(data.generated) + ' ' + clock(data.generated);
       const daily = action('work-day', '', summary, () => showDetails(data, { day: start, rows, human }));
       daily.append(node('span', '', 'Human ' + duration(human, true)), node('span', '', 'AI ' + duration(stats.duration, true)));
       daily.firstChild.dataset.short = 'H ' + duration(human, true);
@@ -273,7 +287,7 @@ export function calendarWork(data) {
         if (row.duration === 0) continue;
         const a = row.end - row.duration, b = row.end;
         const title = row.tasks.map(i => data.tasks[i].title || data.tasks[i].url).join(' · ');
-        const label = title + ' · ' + agents[row.agent] + ' · ' + clock(a) + ' – ' + clock(b) + ' · ' + duration(row.duration);
+        const label = title + ' · ' + agents[row.agent] + ' · ' + clock(a) + ' – ' + clock(b) + ' · ' + duration(row.duration) + ' · ' + timingSource(row);
         const mark = action('work-mark', '', label, () => showTask(data, row.tasks[0], row));
         const colors = row.tasks.map(i => color(data.tasks[i]));
         mark.style.background = colors.length === 1 ? colors[0] : 'linear-gradient(to right,' + colors.map((c, i) => c + ' ' + (100 * i / colors.length) + '% ' + (100 * (i + 1) / colors.length) + '%').join(',') + ')';

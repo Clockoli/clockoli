@@ -214,7 +214,16 @@ function taskProjection(data, scope) {
   }
   const linked = new Set();
   for (const row of work) {
-    if (!exact(row, 'agent,at,cached,duration,end,input,output,reasoning,request,tasks,tokens,write') ||
+    const fields = 'agent,at,cached,duration,end,input,output,reasoning,request,tasks,tokens,write';
+    const parent = row?.basis === 'derived-parent' || row?.basis === 'derived-prefix';
+    const timedTurn = row?.basis === 'native-turn' || row?.basis === 'event-turn';
+    if (parent || timedTurn) {
+      if (!exact(row, fields.replace('at,cached', 'at,basis,cached')) || !natural(row.duration)) return null;
+      if (parent && (row.agent !== 'hermes' || row.end - row.duration < row.at ||
+          ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].some(key => row[key] !== null))) return null;
+      if (timedTurn && row.agent !== 'codex') return null;
+    } else if (!exact(row, fields)) return null;
+    if (
         !['claude', 'codex', 'hermes', 'opencode'].includes(row.agent) || !natural(row.request) || !row.request ||
         !natural(row.at) || !natural(row.end) || row.at > row.end || row.end < from || row.end >= generated ||
         !(row.duration === null || natural(row.duration) && row.duration <= row.end) || !validCounters(row) ||

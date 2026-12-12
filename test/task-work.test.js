@@ -62,3 +62,10 @@ test('parallel work, shared operations, midnight splits and unknown duration', (
   assert.equal(after.tokens, 54);
   assert.equal(summarize([{ ...row, duration: null }]).duration, null);
 });
+test('parent intervals are identified and cannot own child counters', async () => {
+  const parent = { ...row, basis: 'derived-parent', input: null, cached: null, write: null, output: null, reasoning: null, tokens: null };
+  assert.deepEqual((await read({ ...data, work: [parent] }))?.work, [parent]);
+  assert.equal(await read({ ...data, work: [{ ...row, basis: 'derived-parent' }] }), null);
+  assert.equal(await read({ ...data, work: [{ ...parent, basis: 'guessed' }] }), null);
+  assert.equal(await read({ ...data, work: [{ ...parent, agent: 'codex' }] }), null);
+});
