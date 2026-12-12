@@ -61,6 +61,11 @@ test('parallel work, shared operations, midnight splits and unknown duration', (
   assert.equal(after.duration, 1000);
   assert.equal(after.tokens, 54);
   assert.equal(summarize([{ ...row, duration: null }]).duration, null);
+  const partial = summarize([...work, { ...row, duration: null }]);
+  assert.equal(partial.duration, 2000);
+  assert.equal(partial.elapsed, 1500);
+  assert.equal(partial.unknown, 1);
+  assert.equal(partial.tokens, 81);
 });
 test('parent intervals are identified and cannot own child counters', async () => {
   const parent = { ...row, basis: 'derived-parent', input: null, cached: null, write: null, output: null, reasoning: null, tokens: null };

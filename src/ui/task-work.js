@@ -122,7 +122,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
   for (const agent of new Set(rows.map(r => r.agent))) {
     const group = rows.filter(r => r.agent === agent), usage = summarize(group);
     const workers = group.filter(r => !r.basis && r.duration != null).length;
-    line(agents[agent] + (agent === 'hermes' ? ' · ' + workers + (workers === 1 ? ' worker' : ' workers') : ''),
+    line(agents[agent] + (agent === 'hermes' ? ' · ' + workers + (workers === 1 ? ' timed worker' : ' timed workers') : ''),
       duration(usage.duration) + '  ·  ' + number(usage.tokens));
   }
   if (day != null && rows.length) {
@@ -161,7 +161,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
     }
   }
   const coverage = stats.requests + (stats.requests === 1 ? ' request' : ' requests') +
-    (stats.unknown ? ' · ' + stats.unknown + ' with unknown execution time' : '');
+    (stats.unknown ? ' · ' + stats.unknown + (stats.unknown === 1 ? ' record' : ' records') + ' with unknown execution time' : '');
   dialog.append(node('p', 'work-foot', 'Partial coverage · ' + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
   if (stats.shared) dialog.append(node('p', 'work-foot', stats.shared + ' shared operations. Each appears in all linked tasks and counts once in daily totals.'));
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
