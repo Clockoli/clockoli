@@ -69,7 +69,7 @@ function elapsedOutside(rows, task, elapsed) {
 
 function timingSource(row) {
   if (row.basis === 'derived-prefix') return 'Parent · derived through last event';
-  if (row.basis === 'derived-parent') return 'Parent · derived';
+  if (row.basis === 'derived-parent' || row.basis === 'derived-owned-parent') return 'Parent · derived';
   if (row.basis === 'event-turn') return 'Derived from turn events';
   if (row.basis === 'native-turn') return 'Native turn';
   return row.agent === 'hermes' && row.duration != null ? 'Worker · measured' : '';
@@ -119,8 +119,9 @@ function showDetails(data, { task, day, rows, human, interval }) {
       dialog.append(node('p', 'work-foot', 'Some parent turns end at the last verified event. Later work is unknown.'));
   }
   line('Measured tokens', number(stats.tokens), true);
-  if (rows.some(r => r.agent === 'hermes' && r.basis?.startsWith('derived-')))
-    dialog.append(node('p', 'work-foot', 'Hermes parent tokens are unallocated. Only verified worker usage is included.'));
+  const owned = new Set(rows.filter(r => r.basis === 'derived-owned-parent').map(r => r.request));
+  if (rows.some(r => r.agent === 'hermes' && !owned.has(r.request)))
+    dialog.append(node('p', 'work-foot', 'Some Hermes parent tokens could not be allocated. Totals include verified usage only.'));
   line('Input excluding cache reads', number(stats.input));
   line('Cache reads', number(stats.cached));
   if (stats.write != null) line('Cache writes', number(stats.write));

@@ -189,13 +189,14 @@ const exact = (obj, keys) => obj && !Array.isArray(obj) && typeof obj === 'objec
 
 function validCounters(row) {
   if (!['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].every(k => row[k] === null || natural(row[k]))) return false;
-  if (row.reasoning != null && row.output != null && row.reasoning > row.output) return false;
+  if (row.reasoning != null && row.output != null && row.reasoning > row.output &&
+      !(row.agent === 'opencode' && row.tokens === null)) return false;
   if (row.tokens === null) return true;
   // Both CLI adapters remove inclusive cache reads before exporting input.
   // Claude already includes cache creation. Reasoning is part of output.
   const parts = [row.input, row.cached, row.output];
-  if (row.agent === 'hermes') parts.push(row.write);
-  return row.agent !== 'opencode' && parts.every(natural) && parts.reduce((a, b) => a + b, 0) === row.tokens;
+  if (row.agent === 'hermes' || row.agent === 'opencode') parts.push(row.write);
+  return parts.every(natural) && parts.reduce((a, b) => a + b, 0) === row.tokens;
 }
 
 function taskProjection(data, scope) {
@@ -216,13 +217,16 @@ function taskProjection(data, scope) {
   const linked = new Set();
   for (const row of work) {
     const fields = 'agent,at,cached,duration,end,input,output,reasoning,request,tasks,tokens,write';
-    const parent = row?.basis === 'derived-parent' || row?.basis === 'derived-prefix';
+    const owned = row?.basis === 'derived-owned-parent';
+    const parent = owned || row?.basis === 'derived-parent' || row?.basis === 'derived-prefix';
     const timedTurn = row?.basis === 'native-turn' || row?.basis === 'event-turn';
     if (parent || timedTurn) {
       if (!exact(row, fields.replace('at,cached', 'at,basis,cached')) || !natural(row.duration)) return null;
       if (parent && (row.agent !== 'hermes' || row.end - row.duration < row.at ||
-          ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].some(key => row[key] !== null))) return null;
-      if (timedTurn && row.agent !== 'codex') return null;
+          (owned ? row.tokens === null : ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].some(key => row[key] !== null)))) return null;
+      if (timedTurn && row.agent !== 'codex' &&
+          !(row.basis === 'event-turn' && ['claude', 'opencode'].includes(row.agent) &&
+            row.duration > 0 && row.end - row.duration === row.at)) return null;
     } else if (!exact(row, fields)) return null;
     if (
         !['claude', 'codex', 'hermes', 'opencode'].includes(row.agent) || !natural(row.request) || !row.request ||

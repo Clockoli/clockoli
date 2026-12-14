@@ -114,3 +114,16 @@ test('freshness is independent of account validity and successful export', () =>
   assert.match(workStatus(fresh, generated), /Current/);
   assert.doesNotMatch(workStatus(fresh, generated), /Partial/);
 });
+
+test('native resource rows require verified counters and instruction boundaries', async () => {
+  const parent = { ...row, basis: 'derived-owned-parent' };
+  assert.deepEqual((await read({ ...data, work: [parent] }))?.work, [parent]);
+  for (const agent of ['claude', 'opencode']) {
+    const turn = { ...row, agent, duration: row.end - row.at, basis: 'event-turn', write: 4, tokens: agent === 'opencode' ? 31 : 27 };
+    assert.deepEqual((await read({ ...data, work: [turn] }))?.work, [turn]);
+    for (const change of [{ duration: 1 }, { basis: 'native-turn' }, { tokens: 35 }])
+      assert.equal(await read({ ...data, work: [{ ...turn, ...change }] }), null);
+  }
+  assert.equal(await read({ ...data, work: [{ ...parent, tokens: null }] }), null);
+  assert.equal(await read({ ...data, work: [{ ...parent, agent: 'codex' }] }), null);
+});
