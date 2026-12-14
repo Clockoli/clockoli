@@ -41,3 +41,12 @@ button.work-open:hover { text-decoration: underline; }
 .work-runs summary { cursor: pointer; font-weight: 600; padding-top: 3px; }
 .work-runs .work-open { padding-left: 12px; font-size: 12px; }
 .work-metrics + .work-line:not(.work-total) { padding: 7px 0 0; }
+
+#task-work-status {
+  margin: 6px 0;
+  color: var(--fgColor-muted, #656d76);
+  font-size: 12px;
+  line-height: 1.6;
+}
+#task-work-status summary { cursor: pointer; width: fit-content; }
+#task-work-status summary:hover { color: var(--fgColor-accent, #0969da); }

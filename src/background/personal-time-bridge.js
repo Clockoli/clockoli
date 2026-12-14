@@ -59,7 +59,7 @@ async function clearRetryable(root, request) {
   if (await fileIfPresent(root, `${request.nonce}.retryable.json`))
     await root.removeEntry(`${request.nonce}.retryable.json`);
 }
-async function stateFor(store) {
+async function stateFor(store, readingCalendar = false) {
   const [configuration, auth, tracking] = await Promise.all([
     store.getConfigurationSnapshot(), store.getAuthSnapshot(), store.getTrackingSnapshot(),
   ]);
@@ -69,7 +69,7 @@ async function stateFor(store) {
     || auth.configurationGeneration !== configuration.generation || !Number.isSafeInteger(auth.authGeneration)
     || !tracking.destinationStates?.entries?.[destinationId]) return null;
   if (Object.values(tracking.destinationStates.entries).some(state => !Array.isArray(state?.pendingWrites))) return null;
-  if (Object.values(tracking.destinationStates.entries).some(state => state.pendingWrites.length))
+  if (!readingCalendar && Object.values(tracking.destinationStates.entries).some(state => state.pendingWrites.length))
     return { retryableReason: 'local_work_pending' };
   const active = tracking.activeTimer;
   if (active !== null && (!active || typeof active !== 'object' || Array.isArray(active)
@@ -189,6 +189,7 @@ const exact = (obj, keys) => obj && !Array.isArray(obj) && typeof obj === 'objec
 
 function validCounters(row) {
   if (!['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].every(k => row[k] === null || natural(row[k]))) return false;
+  if (row.reasoning != null && row.output != null && row.reasoning > row.output) return false;
   if (row.tokens === null) return true;
   // Both CLI adapters remove inclusive cache reads before exporting input.
   // Claude already includes cache creation. Reasoning is part of output.
@@ -202,8 +203,8 @@ function taskProjection(data, scope) {
       data.repo !== scope.repoId || data.branch !== scope.branch || data.login !== scope.storageLogin) return null;
   const { generated, from, tasks, work } = data;
   if (!natural(generated) || !natural(from) || generated <= from || generated - from > 8 * 86400000 ||
-      generated > Date.now() || Date.now() - generated > 86400000 ||
-      !Array.isArray(tasks) || !Array.isArray(work) || !work.length || work.length > 8192 || tasks.length > 2048) return null;
+      generated > Date.now() ||
+      !Array.isArray(tasks) || !Array.isArray(work) || work.length > 8192 || tasks.length > 2048) return null;
   const urls = new Set();
   for (const task of tasks) {
     if (!exact(task, 'human,title,url') || normalizeTaskUrl(task.url) !== task.url || urls.has(task.url) ||
@@ -234,20 +235,43 @@ function taskProjection(data, scope) {
   return linked.size === tasks.length ? { generated, from, tasks, work } : null;
 }
 
+// Health is optional. Never let a malformed status file authorize data or
+// disclose provider diagnostics, account identifiers or native history.
+async function readHealth(root, scope) {
+  try {
+    const file = await (await root.getFileHandle('task-work.status.json')).getFile();
+    if (!natural(file.size) || file.size > 1024) return null;
+    const raw = await file.text();
+    if (new TextEncoder().encode(raw).length > 1024) return null;
+    const value = JSON.parse(raw);
+    if (!exact(value, 'branch,collection,login,matching,partial,phase,publication,repo,version') ||
+        value.version !== 1 || value.repo !== scope.repoId || value.branch !== scope.branch ||
+        value.login !== scope.storageLogin || typeof value.partial !== 'boolean' ||
+        !['collecting', 'collected', 'waiting', 'matching', 'ready', 'partial', 'failed', 'paused'].includes(value.phase)) return null;
+    const { collection, matching, publication, phase, partial } = value;
+    if (![collection, matching, publication].every(n => natural(n) && n <= Date.now())) return null;
+    return { collection, matching, publication, phase, partial };
+  } catch { return null; }
+}
+
 export async function readTaskWork({ getHandle, store }) {
   try {
     const root = await getHandle();
     if (root?.kind !== 'directory' || root.name !== 'bridge' ||
         await root.queryPermission({ mode: 'read' }) !== 'granted') return null;
-    const initial = await stateFor(store);
+    const initial = await stateFor(store, true);
     if (!initial?.scope) return null;
     const file = await (await root.getFileHandle('task-work.v1.json')).getFile();
     if (!natural(file.size) || file.size > WORK_LIMIT) return null;
     const raw = await file.text();
     if (new TextEncoder().encode(raw).length > WORK_LIMIT) return null;
     const result = taskProjection(JSON.parse(raw), initial.scope);
+    if (!result) return null;
+    const health = await readHealth(root, initial.scope);
+    if (health) result.health = health;
     const current = await getHandle();
+    if (await current?.queryPermission({ mode: 'read' }) !== 'granted') return null;
     if (root.isSameEntry && (!current || !await root.isSameEntry(current))) return null;
-    return sameState(initial, await stateFor(store)) ? result : null;
+    return sameState(initial, await stateFor(store, true)) ? result : null;
   } catch { return null; }
 }

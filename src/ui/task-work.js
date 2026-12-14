@@ -80,6 +80,12 @@ function showDetails(data, { task, day, rows, human, interval }) {
   const dialog = node('dialog', 'task-work');
   dialog.setAttribute('aria-labelledby', 'work-name');
   const stats = summarize(rows);
+  if (day != null) {
+    const next = new Date(day);
+    next.setDate(next.getDate() + 1);
+    if (!rows.length && data.health?.partial === false && data.health.publication === data.generated &&
+        day >= data.from && next.getTime() <= data.generated) stats.duration = stats.elapsed = stats.tokens = 0;
+  }
   const title = day != null ? date(day) + ' · All tracked tasks' : data.tasks[task].title || data.tasks[task].url;
   const name = node('h2', '', title);
   name.id = 'work-name';
@@ -113,6 +119,8 @@ function showDetails(data, { task, day, rows, human, interval }) {
       dialog.append(node('p', 'work-foot', 'Some parent turns end at the last verified event. Later work is unknown.'));
   }
   line('Measured tokens', number(stats.tokens), true);
+  if (rows.some(r => r.agent === 'hermes' && r.basis?.startsWith('derived-')))
+    dialog.append(node('p', 'work-foot', 'Hermes parent tokens are unallocated. Only verified worker usage is included.'));
   line('Input excluding cache reads', number(stats.input));
   line('Cache reads', number(stats.cached));
   if (stats.write != null) line('Cache writes', number(stats.write));
@@ -162,7 +170,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
   }
   const coverage = stats.requests + (stats.requests === 1 ? ' request' : ' requests') +
     (stats.unknown ? ' · ' + stats.unknown + (stats.unknown === 1 ? ' record' : ' records') + ' with unknown execution time' : '');
-  dialog.append(node('p', 'work-foot', 'Partial coverage · ' + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
+  dialog.append(node('p', 'work-foot', (data.health?.partial === false && data.health.publication === data.generated ? '' : 'Partial coverage · ') + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
   if (stats.shared) dialog.append(node('p', 'work-foot', stats.shared + ' shared operations. Each appears in all linked tasks and counts once in daily totals.'));
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
@@ -183,6 +191,33 @@ export function taskWorkButton(data, url) {
     'Task details · ' + date(data.from) + ' – ' + date(data.generated) + ' · Partial coverage', () => showTask(data, id));
 }
 
+const phaseLabels = {
+  collecting: 'Collecting', collected: 'Collected', waiting: 'Waiting for browser',
+  matching: 'Matching', ready: 'Current', partial: 'Partial coverage',
+  failed: 'Update failed', paused: 'Paused',
+};
+const updated = value => value ? date(value) + ' ' + clock(value) : 'Unavailable';
+
+export function workStatus(data, now = Date.now()) {
+  if (!data) return 'AI data unavailable';
+  const age = now - data.generated;
+  const state = age > 3600000 ? 'Delayed' : phaseLabels[data.health?.phase] || 'Partial coverage';
+  const partial = data.health?.partial !== false || data.health?.publication !== data.generated;
+  return ['AI · ' + state, partial && state !== 'Partial coverage' && 'Partial coverage',
+    'Exported ' + updated(data.generated)].filter(Boolean).join(' · ');
+}
+
+function renderHealth(data) {
+  const status = document.getElementById('task-work-status');
+  if (!status) return;
+  status.querySelector('summary').textContent = workStatus(data);
+  const h = data?.health;
+  status.querySelector('span').textContent = data
+    ? [phaseLabels[h?.phase], 'Collected ' + updated(h?.collection), 'Matched ' + updated(h?.matching),
+      'Exported ' + updated(data.generated), '— means unknown or outside coverage'].filter(Boolean).join(' · ')
+    : 'Check Clockoli CLI bridge access in Settings and the local background service.';
+}
+
 export function observeTaskWork(onChange) {
   let sequence = 0, previous;
   async function refresh() {
@@ -192,9 +227,12 @@ export function observeTaskWork(onChange) {
       const result = await chrome.runtime.sendMessage({ type: 'GET_TASK_WORK' });
       if (result?.ok) data = result.data;
     } catch { /* A missing bridge must never block the human calendar. */ }
-    if (sequence !== request || previous === data?.generated) return;
+    if (sequence !== request) return;
+    renderHealth(data);
+    const revision = JSON.stringify([data?.generated, data?.health?.partial, data?.health?.publication, data?.tasks, data?.work]);
+    if (previous === revision) return;
     document.querySelector('dialog.task-work')?.close();
-    previous = data?.generated;
+    previous = revision;
     onChange(data);
   }
   void refresh();
@@ -257,7 +295,10 @@ export function calendarWork(data) {
       if (!data) continue;
       const rows = inRange(visible, start, end);
       const stats = summarize(rows);
-      const coverage = start >= data.generated || end <= data.from ? 'Outside the measured period' : 'Partial coverage';
+      const outside = start >= data.generated || end <= data.from;
+      const complete = data.health?.partial === false && data.health.publication === data.generated;
+      if (!rows.length && complete && start >= data.from && end <= data.generated) stats.duration = stats.elapsed = 0;
+      const coverage = outside ? 'Outside the measured period' : complete ? 'Through last export' : 'Partial coverage';
       const summary = 'Human ' + duration(human) + ' · AI ' + duration(stats.duration) + ' · Elapsed ' + duration(stats.elapsed) + ' · ' + coverage + ' · Exported ' + date(data.generated) + ' ' + clock(data.generated);
       const daily = action('work-day', '', summary, () => showDetails(data, { day: start, rows, human }));
       daily.append(node('span', '', 'Human ' + duration(human, true)), node('span', '', 'AI ' + duration(stats.duration, true)));

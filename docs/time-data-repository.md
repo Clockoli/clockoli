@@ -131,3 +131,17 @@ Anyone with read access to a time repository can inspect stored task URLs, title
 A source repository does not receive time entries or need Clockoli write access just because you track an issue from it. Local hourly rates and invoices are never stored in the time repository.
 
 See [Data, privacy, and security](data-and-privacy.md) for access boundaries and [Sync and offline work](sync.md) for what happens when writes are delayed.
+
+### Daily AI results
+
+After connecting the bridge and granting the CLI history and inference consent,
+use `clockoli attribution background enable` on macOS. The opt-in login agent
+collects every five minutes and schedules matching every fifteen minutes.
+Activity and Top tasks check the local export on focus and every minute while
+visible. Expand the AI status for collection, matching and publication times.
+Delayed results stay visible for their original dates while the same account,
+branch and repository remain authorized. A dash indicates unknown or uncovered
+time. A zero requires a fully covered interval. Revoked folder access hides
+results. Check `clockoli attribution background status` or restore folder access
+in Settings if updates stop. Use `clockoli attribution background disable` to
+stop the login job without deleting the local history or changing a timer.

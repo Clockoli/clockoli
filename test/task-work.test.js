@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { taskWorkRequest } from '../src/background/message-policy.js';
 import { readTaskWork } from '../src/background/personal-time-bridge.js';
-import { summarize, inRange } from '../src/ui/task-work.js';
+import { summarize, inRange, workStatus } from '../src/ui/task-work.js';
 
 const origin = 'chrome-extension://example/';
 const msg = { type: 'GET_TASK_WORK' };
@@ -38,7 +38,7 @@ function read(value) {
     },
   }) });
 }
-test('bridge fails closed across accounts, stale files, invalid counters and unknown tasks', async () => {
+test('bridge fails closed across accounts, invalid dates, invalid counters and unknown tasks', async () => {
   const projection = await read(data);
   assert.deepEqual(projection.work, [row]);
   assert.equal('login' in projection, false);
@@ -73,4 +73,44 @@ test('parent intervals are identified and cannot own child counters', async () =
   assert.equal(await read({ ...data, work: [{ ...row, basis: 'derived-parent' }] }), null);
   assert.equal(await read({ ...data, work: [{ ...parent, basis: 'guessed' }] }), null);
   assert.equal(await read({ ...data, work: [{ ...parent, agent: 'codex' }] }), null);
+});
+
+test('a delayed export stays scoped and readable, including after a worker restart', async () => {
+  const age = 48 * 3600000;
+  const old = { ...data, generated: generated - age, from: data.from - age,
+    work: [{ ...row, at: row.at - age, end: row.end - age }] };
+  for (let i = 0; i < 2; i++) assert.deepEqual((await read(old))?.work, old.work);
+  for (const invalid of [{ branch: 'wrong' }, { login: 'wrong' }, { repo: 2 }, { from: 0 }])
+    assert.equal(await read({ ...old, ...invalid }), null);
+  assert.equal(await read({ ...data, generated: Date.now() + 30000 }), null);
+  assert.deepEqual((await read({ ...data, tasks: [], work: [] }))?.work, []);
+});
+
+test('sync health cannot cross accounts or bypass a revoked folder', async () => {
+  const health = {version: 1, repo: 1, branch: config.branch, login: 'dev',
+    phase: 'partial', partial: true, collection: generated, matching: generated, publication: generated};
+  let permission = 'granted';
+  const folder = {name: 'bridge', kind: 'directory', queryPermission: async () => permission,
+    getFileHandle: async name => ({ getFile: async () => {
+      const body = JSON.stringify(name === 'task-work.v1.json' ? data : health);
+      return {size: body.length, text: async () => body};
+    } })};
+  const request = () => readTaskWork({store, getHandle: async () => folder});
+  assert.equal((await request()).health?.collection, generated);
+  health.repo = 2;
+  assert.equal((await request()).health, undefined);
+  health.repo = 1;
+  health.diagnostics = 'unexpected field';
+  assert.equal((await request()).health, undefined);
+  folder.queryPermission = async () => { const first = permission; permission = 'denied'; return first; };
+  assert.equal(await request(), null);
+  assert.equal(await request(), null);
+});
+
+test('freshness is independent of account validity and successful export', () => {
+  assert.match(workStatus(null), /unavailable/);
+  assert.match(workStatus(data, generated + 2 * 86400000), /Delayed.*Partial/);
+  const fresh = { ...data, health: {publication: generated, phase: 'ready', partial: false} };
+  assert.match(workStatus(fresh, generated), /Current/);
+  assert.doesNotMatch(workStatus(fresh, generated), /Partial/);
 });
