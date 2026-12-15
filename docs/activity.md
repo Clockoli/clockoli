@@ -55,6 +55,20 @@ Both views display time entries, including work that crosses midnight. An interv
 - Both views display the exact stored duration rounded to minutes, and keep zero-duration entries visible without adding to the totals.
 - An empty day shows **No time entries**.
 
+### Read AI time on calendar cards
+
+With the local CLI bridge connected, **Human** shows the time in the individual
+entry. **Daily AI** includes all measured AI execution for that task on the
+local calendar day, even when the timer was off. When several entries share a
+task, the tallest card shows the daily total once. Small cards may hide the
+badge to leave room for the entry. The thin strip at the right of the day
+shows when the AI ran.
+
+Hover over a badge for the exact durations, including AI execution during that
+entry. Select it to see those figures alongside the task totals. The date and
+time range above the totals applies to the whole task report. Select the day
+header for all tasks on that date. Parallel runs count once in elapsed time.
+
 ### Select an entry
 
 Hover over, focus, or tap an entry to see its details. Selecting a completed entry lets you:

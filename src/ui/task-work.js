@@ -3,6 +3,8 @@ const counters = ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'];
 const number = n => n == null ? 'Unknown' : n.toLocaleString('en-US');
 const date = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const clock = ms => new Date(ms).toLocaleTimeString('en-GB', { hour12: false });
+const localStamp = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ' ' + clock(ms);
+const taskPeriod = data => 'Task totals · ' + localStamp(data.from) + ' – ' + localStamp(data.generated) + ' (local time)';
 const sum = (rows, key) => rows.reduce((n, row) => row[key] == null ? n : (n ?? 0) + row[key], null);
 
 function duration(ms, compact = false) {
@@ -76,7 +78,7 @@ function timingSource(row) {
   return row.agent === 'hermes' && row.duration != null ? 'Worker · measured' : '';
 }
 
-function showDetails(data, { task, day, rows, human, interval }) {
+function showDetails(data, { task, day, rows, human, interval, entry }) {
   document.querySelector('dialog.task-work')?.close();
   const dialog = node('dialog', 'task-work');
   dialog.setAttribute('aria-labelledby', 'work-name');
@@ -90,16 +92,18 @@ function showDetails(data, { task, day, rows, human, interval }) {
   const title = day != null ? date(day) + ' · All tracked tasks' : data.tasks[task].title || data.tasks[task].url;
   const name = node('h2', '', title);
   name.id = 'work-name';
-  const period = day != null ? 'Daily totals' : date(data.from) + ' – ' + date(data.generated) + ' · Completed entries';
-  dialog.append(action('work-close', '×', 'Close details', () => dialog.close()), node('p', 'work-period', period), name);
+  dialog.append(action('work-close', '×', 'Close details', () => dialog.close()), name);
+  if (entry) dialog.append(node('p', 'work-selection', entry));
   if (interval) {
     const stamp = date(interval.end) + ' · ' + (interval.duration == null
       ? clock(interval.end) + ' · Duration unknown' : clock(interval.end - interval.duration) + ' – ' + clock(interval.end));
     dialog.append(node('p', 'work-selection', [stamp, agents[interval.agent], timingSource(interval), interval.duration == null ? '' : duration(interval.duration),
       interval.tokens == null ? '' : number(interval.tokens) + ' tokens'].filter(Boolean).join('  ·  ')));
   }
+  dialog.append(node('p', 'work-period', day != null ? 'Daily totals' : taskPeriod(data)));
   const metrics = node('div', 'work-metrics');
-  for (const [label, value] of [['Human', duration(human)], ['AI execution', duration(stats.duration)], ['AI elapsed', duration(stats.elapsed)]]) {
+  const humanLabel = day != null ? 'Human' : 'Human (completed)';
+  for (const [label, value] of [[humanLabel, duration(human)], ['AI execution', duration(stats.duration)], ['AI elapsed', duration(stats.elapsed)]]) {
     const cell = node('div', '');
     cell.append(node('span', '', label), node('strong', '', value));
     metrics.append(cell);
@@ -180,10 +184,10 @@ function showDetails(data, { task, day, rows, human, interval }) {
   dialog.showModal();
 }
 
-function showTask(data, task, interval) {
+function showTask(data, task, interval, entry) {
   const human = data.tasks[task].human.reduce((total, [a, b]) => total + b - a, 0);
   const rows = inRange(data.work.filter(row => row.tasks.includes(task)), data.from, data.generated);
-  showDetails(data, { task, human, rows, interval });
+  showDetails(data, { task, human, rows, interval, entry });
 }
 
 export function taskWorkButton(data, url) {
@@ -191,7 +195,8 @@ export function taskWorkButton(data, url) {
   if (!(id >= 0)) return null;
   const stats = summarize(inRange(data.work.filter(r => r.tasks.includes(id)), data.from, data.generated));
   return action('work-open', 'AI ' + duration(stats.duration, true) + ' · ' + number(stats.tokens) + ' tokens',
-    'Task details · ' + date(data.from) + ' – ' + date(data.generated) + ' · Partial coverage', () => showTask(data, id));
+    taskPeriod(data) + (data.health?.partial === false && data.health.publication === data.generated ? '' : ' · Partial coverage'),
+    () => showTask(data, id));
 }
 
 const phaseLabels = {
@@ -266,12 +271,29 @@ const railStyle = `
     .work-point { position:absolute; width:6px; height:6px; padding:0; border:2px solid; border-radius:50%; box-sizing:border-box; cursor:pointer; pointer-events:auto; background:var(--tt-panel); }
     .work-mark:hover, .work-mark:focus-visible { outline:2px solid var(--tt-text); outline-offset:-1px; }
     .work-entry { position:absolute; right:7px; bottom:7px; border-radius:4px; background:var(--tt-panel); color:var(--tt-text); padding:2px 4px; }
-    @container (max-height: 68px) or (max-width: 134px) { .work-entry { display:none; } }
+    .work-entry:hover { text-decoration:underline; }
+    @container (max-width: 160px) {
+      .work-entry { text-align:right; }
+      .work-entry .work-separator { display:none; }
+      .work-entry .work-daily { display:block; }
+    }
+    @container (max-height: 68px) or (max-width: 86px) { .work-entry { display:none; } }
     .work-open { color:var(--fgColor-accent, #0969da); white-space:normal; text-align:left; }
 `;
 
 export function calendarWork(data) {
   const visible = data ? inRange(data.work, data.from, data.generated) : [];
+  const taskDays = new Map();
+  function taskDay(task, day) {
+    const key = task + '/' + day;
+    if (!taskDays.has(key)) {
+      const next = new Date(day);
+      next.setDate(next.getDate() + 1);
+      const rows = inRange(visible.filter(row => row.tasks.includes(task)), day, next.getTime());
+      taskDays.set(key, { rows, total: sum(rows, 'duration') });
+    }
+    return taskDays.get(key);
+  }
   const memo = new WeakMap();
   function render(timeline, color, sourceItem) {
     const canvas = timeline.calendarCanvas, metrics = timeline._calendarMetrics;
@@ -344,19 +366,39 @@ export function calendarWork(data) {
       valid.add(rail);
     }
     for (const rail of canvas.querySelectorAll('.work-rail')) if (!valid.has(rail)) rail.remove();
+    // Cards are already split at local midnight. Pick one per task and day
+    // with room for the total, independent of where the AI runs fall.
+    const entries = [], primary = new Map();
     for (const card of canvas.querySelectorAll('.calendar-task[data-task-key]')) {
       const item = sourceItem(card.dataset.taskKey);
       const task = data?.tasks.findIndex(t => t.url === item?.url);
       const start = Number(card.dataset.segmentStart), end = Number(card.dataset.segmentEnd);
-      const key = [task, start, Math.floor(end / 1000), data?.generated].join('|');
+      const day = new Date(start).setHours(0, 0, 0, 0);
+      const group = task >= 0 ? taskDay(task, day) : null;
+      const entry = { card, task, start, end, day, group, height: parseFloat(card.style.height) };
+      entries.push(entry);
+      const best = primary.get(group);
+      if (!best || entry.height > best.height || (entry.height === best.height && start < best.start)) primary.set(group, entry);
+    }
+    for (const entry of entries) {
+      const { card, task, start, end, day, group } = entry;
+      const showTotal = primary.get(group) === entry;
+      const key = [task, start, Math.floor(end / 1000), showTotal, data?.generated].join('|');
       if (memo.get(card) === key) continue;
       memo.set(card, key);
       card.querySelector('.work-entry')?.remove();
-      if (!(task >= 0)) continue;
-      const rows = inRange(visible.filter(row => row.tasks.includes(task)), start, end);
-      const effort = sum(rows, 'duration');
-      if (effort > 0) card.append(action('work-entry', 'Human ' + duration(end - start, true) + ' · AI ' + duration(effort, true),
-        'AI during this entry · ' + duration(effort) + ' · Task details', () => showTask(data, task)));
+      if (!(group?.total > 0)) continue;
+      const { rows, total } = group;
+      const overlap = sum(inRange(rows, start, end), 'duration') ?? 0;
+      const details = [
+        'Human entry ' + clock(start) + ' – ' + clock(end) + ' · ' + duration(end - start),
+        'AI for this task on ' + date(day) + ' · ' + duration(total),
+        'AI during this entry · ' + duration(overlap),
+      ].join('\n');
+      const button = action('work-entry', 'Human ' + duration(end - start, true), details,
+        () => showTask(data, task, null, details));
+      if (showTotal) button.append(node('span', 'work-separator', ' · '), node('span', 'work-daily', 'Daily AI ' + duration(total, true)));
+      card.append(button);
     }
   }
   return { render, details: url => taskWorkButton(data, url) };

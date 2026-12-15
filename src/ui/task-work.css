@@ -25,7 +25,8 @@ button.work-open:hover { text-decoration: underline; }
 .task-work .work-period, .task-work .work-foot, .work-metrics span {
   color: var(--fgColor-muted, #59636e); font-size: 12px; margin: 0;
 }
-.task-work .work-selection { font-size: 12px; margin: -6px 0 14px; color: var(--fgColor-accent, #0969da); }
+.task-work .work-period { margin-bottom: 6px; }
+.task-work .work-selection { white-space: pre-line; font-size: 12px; margin: -6px 0 14px; color: var(--fgColor-accent, #0969da); }
 .task-work .work-foot { margin-top: 16px; }
 .work-metrics {
   background: var(--bgColor-muted, #f6f8fa); border-radius: 8px;

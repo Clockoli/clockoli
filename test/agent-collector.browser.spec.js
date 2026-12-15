@@ -354,7 +354,10 @@ test('weekly task work keeps the human grid, shows independent runs and opens de
       const day = new Date(2026, 10, 25).getTime(), hour = 3600000;
       const url = 'https://github.com/example/project/issues/1';
       const api = globalThis.ClockoliTaskTimeline.createTimeline(host, {
-        items: [{ id: 'entry', url, title: 'Example', startedAt: day + 12 * hour, endedAt: day + 16 * hour }],
+        items: [
+          { id: 'early', url, title: 'Example', startedAt: day + 6 * hour, endedAt: day + 8 * hour },
+          { id: 'entry', url, title: 'Example', startedAt: day + 12 * hour, endedAt: day + 16 * hour },
+        ],
         now: day + 22 * hour, domainStart: day - 2 * 86400000, viewMode: 'calendar', weeklyCalendar: true, activityPage: true,
       });
       api.setCalendarDate(day);
@@ -363,18 +366,30 @@ test('weekly task work keeps the human grid, shows independent runs and opens de
       const before = grid();
       const row = { tasks: [0], request: 1, agent: 'hermes', duration: hour, end: day + 14 * hour,
         input: 4, cached: 5, output: 3, reasoning: 2, write: 0, tokens: 12 };
-      const data = { from: day, generated: day + 2 * 86400000, tasks: [{ title: 'Example', url, human: [[day + 12 * hour, day + 16 * hour]] }],
+      const data = { from: day, generated: day + 2 * 86400000, tasks: [{ title: 'Example', url,
+        human: [[day + 6 * hour, day + 8 * hour], [day + 12 * hour, day + 16 * hour]] }],
         work: [row, { ...row, end: day + 10 * hour }, { ...row, request: 2, end: day + 32 * hour },
           { ...row, request: 3, duration: null, end: day + 33 * hour, tokens: null }] };
       api.setTaskWork(calendarWork(data));
       const mark = root.querySelector('.work-mark');
-      const card = root.querySelector('.calendar-task');
+      const card = root.querySelector('.calendar-task[data-segment-start="' + (day + 12 * hour) + '"]');
+      const early = root.querySelector('.calendar-task[data-segment-start="' + (day + 6 * hour) + '"]');
       const color = document.createElement('div');
       color.style.background = card.style.getPropertyValue('--clockoli-task-color');
       const result = { before, after: grid(), count: root.querySelectorAll('.work-mark').length,
         same: color.style.backgroundColor === mark.style.backgroundColor, width: mark.getBoundingClientRect().width,
         independent: root.querySelector('.work-rail[data-day="' + (day + 24 * hour) + '"] .work-mark') !== null,
-        unknown: root.querySelectorAll('.work-point').length, entry: card.querySelector('.work-entry')?.textContent };
+        unknown: root.querySelectorAll('.work-point').length, entry: card.querySelector('.work-entry')?.textContent,
+        early: early.querySelector('.work-entry')?.textContent, earlyHint: early.querySelector('.work-entry')?.title,
+        hint: card.querySelector('.work-entry')?.getAttribute('aria-label') };
+      card.querySelector('.work-entry')?.click();
+      result.period = document.querySelector('dialog[open] .work-period')?.textContent;
+      result.selection = document.querySelector('dialog[open] .work-selection')?.textContent;
+      document.querySelector('dialog[open]')?.close();
+      // The only run starts before midnight and ends before either human entry.
+      api.setTaskWork(calendarWork({ ...data, from: day - hour, work: [{ ...row, end: day + hour / 2 }] }));
+      result.outside = card.querySelector('.work-entry')?.textContent;
+      api.setTaskWork(calendarWork(data));
       const header = root.querySelector('.calendar-day-header[data-start="' + day + '"] .work-day');
       result.clickable = getComputedStyle(header).pointerEvents === 'auto';
       header.click();
@@ -386,7 +401,14 @@ test('weekly task work keeps the human grid, shows independent runs and opens de
     });
     expect(result.before).toHaveLength(7);
     expect(result.after).toEqual(result.before);
-    expect(result).toMatchObject({ count: 3, width: 6, independent: true, same: true, unknown: 1, entry: 'Human 4:00 · AI 1:00', clickable: true, cleared: 0 });
+    expect(result).toMatchObject({ count: 3, width: 6, independent: true, same: true, unknown: 1,
+      entry: 'Human 4:00 · Daily AI 2:00', early: 'Human 2:00', outside: 'Human 4:00 · Daily AI 0:30',
+      clickable: true, cleared: 0 });
+    expect(result.hint).toContain('AI during this entry · 1h');
+    expect(result.earlyHint).toContain('AI during this entry · 0s');
+    expect(result.hint).toContain('AI for this task on Nov 25 · 2h');
+    expect(result.period).toMatch(/Task totals.*Nov 25, 2026.*Nov 27, 2026.*local/);
+    expect(result.selection).toContain('AI during this entry · 1h');
     const dialog = page.locator('dialog.task-work[open]');
     await expect(dialog).toContainText('Outside this task’s tracked time');
     await expect(dialog.locator('.work-event')).toHaveCount(1);
