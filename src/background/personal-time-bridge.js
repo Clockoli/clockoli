@@ -220,7 +220,13 @@ function taskProjection(data, scope) {
     const owned = row?.basis === 'derived-owned-parent';
     const parent = owned || row?.basis === 'derived-parent' || row?.basis === 'derived-prefix';
     const timedTurn = row?.basis === 'native-turn' || row?.basis === 'event-turn';
-    if (parent || timedTurn) {
+    const session = row?.basis === 'hermes-session';
+    if (session) {
+      // Zero is reserved for task-only usage. No native session identifier crosses the bridge.
+      if (!exact(row, fields.replace('at,cached', 'at,basis,cached')) || row.agent !== 'hermes' ||
+          row.request !== 0 || row.duration !== null || row.at !== row.end || row.tasks?.length !== 1 ||
+          row.tokens === null || row.reasoning === null) return null;
+    } else if (parent || timedTurn) {
       if (!exact(row, fields.replace('at,cached', 'at,basis,cached')) || !natural(row.duration)) return null;
       if (parent && (row.agent !== 'hermes' || row.end - row.duration < row.at ||
           (owned ? row.tokens === null : ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].some(key => row[key] !== null)))) return null;
@@ -229,7 +235,7 @@ function taskProjection(data, scope) {
             row.duration > 0 && row.end - row.duration === row.at)) return null;
     } else if (!exact(row, fields)) return null;
     if (
-        !['claude', 'codex', 'hermes', 'opencode'].includes(row.agent) || !natural(row.request) || !row.request ||
+        !['claude', 'codex', 'hermes', 'opencode'].includes(row.agent) || !natural(row.request) || (!session && !row.request) ||
         !natural(row.at) || !natural(row.end) || row.at > row.end || row.end < from || row.end >= generated ||
         !(row.duration === null || natural(row.duration) && row.duration <= row.end) || !validCounters(row) ||
         !Array.isArray(row.tasks) || !row.tasks.length || row.tasks.length !== new Set(row.tasks).size ||

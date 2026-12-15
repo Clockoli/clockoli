@@ -127,3 +127,19 @@ test('native resource rows require verified counters and instruction boundaries'
   assert.equal(await read({ ...data, work: [{ ...parent, tokens: null }] }), null);
   assert.equal(await read({ ...data, work: [{ ...parent, agent: 'codex' }] }), null);
 });
+
+test('Hermes session usage belongs to one task at close with no request or duration', async () => {
+  const bill = { ...row, basis: 'hermes-session', request: 0, duration: null, at: row.end };
+  const value = await read({ ...data, work: [row, bill] });
+  assert.ok(value);
+  const combined = summarize(value.work);
+  assert.deepEqual([combined.requests, combined.duration, combined.elapsed, combined.unknown, combined.tokens],
+    [1, 1000, 1000, 0, 54]);
+  assert.equal(inRange([bill], data.from, bill.end).length, 0);
+  const only = summarize(inRange([bill], bill.end, generated));
+  assert.deepEqual([only.requests, only.duration, only.elapsed, only.unknown, only.tokens], [0, null, null, 0, 27]);
+  for (const change of [{ agent: 'codex' }, { at: bill.end - 1 }, { duration: 0 }, { request: 1 },
+    { tasks: [0, 1] }, { tokens: null }, { reasoning: null }, { tokens: 28 }, { session: 'private' }])
+    assert.equal(await read({ ...data, tasks: [...data.tasks, { ...data.tasks[0], url: 'https://github.com/a/b/issues/2' }],
+      work: [{ ...row, tasks: [1] }, { ...bill, ...change }] }), null);
+});

@@ -33,8 +33,9 @@ export function inRange(work, start, end) {
 }
 
 export function summarize(rows) {
+  const activity = rows.filter(row => row.basis !== 'hermes-session');
   const totals = { duration: sum(rows, 'duration'), elapsed: null, shared: rows.filter(r => r.tasks.length > 1).length,
-    requests: new Set(rows.map(r => r.request)).size, unknown: rows.filter(r => r.duration === null).length };
+    requests: new Set(activity.map(r => r.request)).size, unknown: activity.filter(r => r.duration === null).length };
   for (const k of counters) totals[k] = sum(rows, k);
   let end = 0;
   const intervals = rows.filter(r => r.duration != null).map(r => [r.end - r.duration, r.end]).sort((a, b) => a[0] - b[0]);
@@ -120,7 +121,7 @@ function showDetails(data, { task, day, rows, human, interval }) {
   }
   line('Measured tokens', number(stats.tokens), true);
   const owned = new Set(rows.filter(r => r.basis === 'derived-owned-parent').map(r => r.request));
-  if (rows.some(r => r.agent === 'hermes' && !owned.has(r.request)))
+  if (rows.some(r => r.agent === 'hermes' && r.request && !owned.has(r.request)))
     dialog.append(node('p', 'work-foot', 'Some Hermes parent tokens could not be allocated. Totals include verified usage only.'));
   line('Input excluding cache reads', number(stats.input));
   line('Cache reads', number(stats.cached));
@@ -134,11 +135,12 @@ function showDetails(data, { task, day, rows, human, interval }) {
     line(agents[agent] + (agent === 'hermes' ? ' · ' + workers + (workers === 1 ? ' timed worker' : ' timed workers') : ''),
       duration(usage.duration) + '  ·  ' + number(usage.tokens));
   }
-  if (day != null && rows.length) {
+  const requests = rows.filter(row => row.basis !== 'hermes-session');
+  if (day != null && requests.length) {
     line('Requests', 'Local time', true);
     const groups = new Map();
     const startOf = row => row.end - (row.duration ?? 0);
-    for (const row of [...rows].sort((a, b) => startOf(a) - startOf(b))) {
+    for (const row of requests.sort((a, b) => startOf(a) - startOf(b))) {
       const key = [row.request, row.agent, ...row.tasks].join('/');
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
@@ -317,6 +319,7 @@ export function calendarWork(data) {
         return metrics.verticalMap.toY(at === end ? 1440 : d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60 + d.getMilliseconds() / 60000);
       };
       for (const row of rows) {
+        if (row.basis === 'hermes-session') continue;
         if (row.duration === null) {
           const task = data.tasks[row.tasks[0]];
           const label = (task.title || task.url) + ' · ' + clock(row.end) + ' · Duration unknown';
