@@ -184,3 +184,49 @@ test('rejects auth replacement and configuration ABA changes during pinned retri
   await rejected(fixture({}, { auth: () => ({ auth: { mode: 'github_app' }, authGeneration: 3, configurationGeneration: 4 }) }));
   await rejected(fixture({}, { auth: () => ({ auth: null, authGeneration: 3, configurationGeneration: 2 }) }));
 });
+
+test('a monthly cache hit requires a fresh scoped tree and verified Git blob bytes', async () => {
+  const { createHash } = await import('node:crypto');
+  const content = initial[paths.monthly];
+  const sha = createHash('sha1').update('blob ' + Buffer.byteLength(content) + '\0' + content).digest('hex');
+  const repositoryKey = config.owner + '/' + config.repo + '@' + config.branch;
+  for (const mode of ['valid', 'corrupt', 'wrong branch', 'wrong path', 'missing']) {
+    const f = fixture();
+    const listing = await f.github.listTextFilesSnapshot();
+    listing.files.find(file => file.path === paths.monthly).sha = sha;
+    f.github.repositoryKey = repositoryKey;
+    f.store.getReportCache = async key => {
+      assert.equal(key, repositoryKey);
+      if (mode === 'missing') throw new Error('no cached data');
+      return { repositoryKey: mode === 'wrong branch' ? 'different' : key,
+        files: [{ path: mode === 'wrong path' ? 'other' : paths.monthly, sha }],
+        blobs: { [sha]: mode === 'corrupt' ? content.replace('Task', 'Edit') : content } };
+    };
+    const value = await read(f);
+    assert.equal(value.records[0].id, entry.id);
+    assert.equal(f.calls.filter(([op]) => op === 'identity').length, 2);
+    assert.equal(f.calls.filter(([op, path]) => op === 'blob' && path === paths.monthly).length, mode === 'valid' ? 0 : 1, mode);
+  }
+});
+
+test('a failed monthly page waits for at most four readers and starts no further reads', async () => {
+  const additional = Object.fromEntries(Array.from({ length: 6 }, (_, i) =>
+    ['times/2026-0' + (i + 1) + '/alice.jsonl', '']));
+  const f = fixture(additional);
+  const readBlob = f.github.getBlobText;
+  let active = 0, peak = 0, calls = 0;
+  f.github.getBlobText = async (path, sha) => {
+    if (!path.startsWith('times/')) return readBlob(path, sha);
+    calls++;
+    peak = Math.max(peak, ++active);
+    try {
+      if (calls === 1) throw new Error('failed');
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return await readBlob(path, sha);
+    } finally { active--; }
+  };
+  await rejected(f);
+  assert.equal(active, 0);
+  assert.equal(calls, 4);
+  assert.ok(peak >= 2 && peak <= 4);
+});

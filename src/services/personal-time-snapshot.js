@@ -59,7 +59,29 @@ async function assertRepositoryIdentity(github, repositoryId) {
   requireValid(repository?.id === repositoryId, 'configuration_changed');
 }
 
-/** Read-only, uncached and bounded. The caller must keep this result inside a privileged context. */
+// A cache can supply bytes only. The authorized, freshly pinned Git tree
+// always supplies the allowed paths, sizes and object identities.
+async function monthlyReader(store, github, config) {
+  const key = github.repositoryKey;
+  if (!key || key !== config.owner + '/' + config.repo + '@' + config.branch) return () => null;
+  let cache;
+  try { cache = await store.getReportCache?.(key); } catch { return () => null; }
+  if (cache?.repositoryKey !== key || !Array.isArray(cache.files) || !cache.blobs) return () => null;
+  return async file => {
+    try {
+      const { path, sha, size } = file;
+      if (!cache.files.some(item => item?.path === path && item.sha === sha)) return null;
+      const text = cache.blobs[sha];
+      if (typeof text !== 'string' || text.length > size) return null;
+      const bytes = new TextEncoder().encode('blob ' + size + '\0' + text);
+      const digest = await crypto.subtle.digest('SHA-1', bytes);
+      const hex = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+      return hex === sha ? { path, sha, text } : null;
+    } catch { return null; }
+  };
+}
+
+/** Read-only and bounded. The caller must keep this result inside a privileged context. */
 export async function readPersonalTimeSnapshot({ github, store, destinationId, budgets = {} } = {}) {
   try {
     requireValid(typeof destinationId === 'string' && destinationId.length > 0
@@ -117,10 +139,12 @@ export async function readPersonalTimeSnapshot({ github, store, destinationId, b
       byPath.set(file.path, file);
     }
     requireValid(byPath.has(USER_METADATA_PATH) && byPath.has(TASK_INDEX_PATH), 'incomplete');
+    const monthly = await monthlyReader(store, github, config);
     let actualBytes = 0;
     const read = async path => {
       const file = byPath.get(path);
-      const result = await github.getBlobText(path, file.sha);
+      const cached = path.startsWith('times/') ? await monthly(file) : null;
+      const result = cached ?? await github.getBlobText(path, file.sha);
       requireValid(result?.path === path && result.sha === file.sha && typeof result.text === 'string', 'incomplete');
       const bytes = new TextEncoder().encode(result.text).length;
       actualBytes += bytes;
@@ -134,14 +158,23 @@ export async function readPersonalTimeSnapshot({ github, store, destinationId, b
     requireValid(Object.values(index.tasks).reduce((sum, item) => sum + item.sessionCount, 0) <= limits.maxRecords,
       'budget_exceeded');
     const records = [], ids = new Set();
-    for (const path of [...byPath.keys()].filter(path => path.startsWith('times/')).sort()) {
-      const parsed = parseMonthlyRecordsPath(path);
-      const entries = parseMonthlyRecords(await read(path), { user: config.storageLogin, month: parsed.month, path });
-      requireValid(records.length + entries.length <= limits.maxRecords, 'budget_exceeded');
-      for (const entry of entries) {
-        requireValid(!ids.has(entry.id), 'invalid');
-        ids.add(entry.id);
-        records.push(entry);
+    // Bound network concurrency and finish each page before reporting a
+    // failure. Parse in path order, with the same aggregate byte/record caps.
+    const months = [...byPath.keys()].filter(path => path.startsWith('times/')).sort();
+    for (let i = 0; i < months.length; i += 4) {
+      const paths = months.slice(i, i + 4);
+      const page = await Promise.allSettled(paths.map(read));
+      for (const [index, path] of paths.entries()) {
+        const result = page[index];
+        if (result.status === 'rejected') throw result.reason;
+        const parsed = parseMonthlyRecordsPath(path);
+        const entries = parseMonthlyRecords(result.value, { user: config.storageLogin, month: parsed.month, path });
+        requireValid(records.length + entries.length <= limits.maxRecords, 'budget_exceeded');
+        for (const entry of entries) {
+          requireValid(!ids.has(entry.id), 'invalid');
+          ids.add(entry.id);
+          records.push(entry);
+        }
       }
     }
     const active = byPath.has(activePath) ? parseActiveRecord(await read(activePath), { user: config.storageLogin, path: activePath }) : null;
