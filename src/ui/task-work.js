@@ -247,28 +247,33 @@ const railStyle = `
     .work-mark:hover, .work-mark:focus-visible { outline:2px solid var(--tt-text); outline-offset:-1px; }
     .work-entry { position:absolute; right:7px; bottom:7px; border-radius:4px; background:var(--tt-panel); color:var(--tt-text); padding:2px 4px; }
     .work-entry:hover { text-decoration:underline; }
-    @container (max-width: 160px) {
+    @container (max-width: 150px) and (min-height: 69px) {
       .work-entry { text-align:right; }
       .work-entry .work-separator { display:none; }
-      .work-entry .work-daily { display:block; }
+      .work-entry .work-ai { display:block; }
     }
-    @container (max-height: 68px) or (max-width: 86px) { .work-entry { display:none; } }
+    @container (max-height: 68px) {
+      .work-entry { font-size:10px; right:4px; bottom:3px; padding:1px 3px; }
+    }
+    @container (max-height: 48px) and (max-width: 200px) {
+      .calendar-task-time:has(~ .work-entry) { display:none; }
+    }
+    @container (max-height: 31px) {
+      .calendar-task-name:has(~ .work-entry) { margin-right:114px; }
+      .work-entry { bottom:50%; transform:translateY(50%); }
+    }
+    @container (max-width: 120px) and (max-height: 68px) {
+      .work-entry { font-size:0; }
+      .work-entry::after { content:attr(data-short); font-size:10px; }
+    }
+    @container (max-width: 120px) and (max-height: 31px) {
+      .calendar-task-name:has(~ .work-entry) { margin-right:80px; }
+    }
     .work-open { color:var(--fgColor-accent, #0969da); white-space:normal; text-align:left; }
 `;
 
 export function calendarWork(data) {
   const visible = data ? inRange(data.work, data.from, data.generated) : [];
-  const taskDays = new Map();
-  function taskDay(task, day) {
-    const key = task + '/' + day;
-    if (!taskDays.has(key)) {
-      const next = new Date(day);
-      next.setDate(next.getDate() + 1);
-      const rows = inRange(visible.filter(row => row.tasks.includes(task)), day, next.getTime());
-      taskDays.set(key, { rows, total: sum(rows, 'duration') });
-    }
-    return taskDays.get(key);
-  }
   const memo = new WeakMap();
   function render(timeline, color, sourceItem) {
     const canvas = timeline.calendarCanvas, metrics = timeline._calendarMetrics;
@@ -341,38 +346,26 @@ export function calendarWork(data) {
       valid.add(rail);
     }
     for (const rail of canvas.querySelectorAll('.work-rail')) if (!valid.has(rail)) rail.remove();
-    // Cards are already split at local midnight. Pick one per task and day
-    // with room for the total, independent of where the AI runs fall.
-    const entries = [], primary = new Map();
     for (const card of canvas.querySelectorAll('.calendar-task[data-task-key]')) {
       const item = sourceItem(card.dataset.taskKey);
       const task = data?.tasks.findIndex(t => t.url === item?.url);
       const start = Number(card.dataset.segmentStart), end = Number(card.dataset.segmentEnd);
-      const day = new Date(start).setHours(0, 0, 0, 0);
-      const group = task >= 0 ? taskDay(task, day) : null;
-      const entry = { card, task, start, end, day, group, height: parseFloat(card.style.height) };
-      entries.push(entry);
-      const best = primary.get(group);
-      if (!best || entry.height > best.height || (entry.height === best.height && start < best.start)) primary.set(group, entry);
-    }
-    for (const entry of entries) {
-      const { card, task, start, end, day, group } = entry;
-      const showTotal = primary.get(group) === entry;
-      const key = [task, start, Math.floor(end / 1000), showTotal, data?.generated].join('|');
+      const key = [task, start, Math.floor(end / 1000), data?.generated].join('|');
       if (memo.get(card) === key) continue;
       memo.set(card, key);
       card.querySelector('.work-entry')?.remove();
-      if (!(group?.total > 0)) continue;
-      const { rows, total } = group;
-      const overlap = sum(inRange(rows, start, end), 'duration') ?? 0;
+      if (!(task >= 0)) continue;
+      const rows = inRange(visible.filter(row => row.tasks.includes(task)), start, end);
+      const overlap = sum(rows, 'duration');
+      if (!(overlap > 0)) continue;
       const details = [
         'Human entry ' + clock(start) + ' – ' + clock(end) + ' · ' + duration(end - start),
-        'AI for this task on ' + date(day) + ' · ' + duration(total),
         'AI during this entry · ' + duration(overlap),
       ].join('\n');
-      const button = action('work-entry', 'Human ' + duration(end - start, true), details,
-        () => showTask(data, task, null, details));
-      if (showTotal) button.append(node('span', 'work-separator', ' · '), node('span', 'work-daily', 'Daily AI ' + duration(total, true)));
+      const human = duration(end - start, true), ai = duration(overlap, true);
+      const button = action('work-entry', 'Human ' + human, details, () => showTask(data, task, null, details));
+      button.append(node('span', 'work-separator', ' · '), node('span', 'work-ai', 'AI ' + ai));
+      button.dataset.short = 'H ' + human + ' · AI ' + ai;
       card.append(button);
     }
   }

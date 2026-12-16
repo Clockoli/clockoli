@@ -57,12 +57,12 @@ Both views display time entries, including work that crosses midnight. An interv
 
 ### Read AI time on calendar cards
 
-With the local CLI bridge connected, **Human** shows the time in the individual
-entry. **Daily AI** includes all measured AI execution for that task on the
-local calendar day, even when the timer was off. When several entries share a
-task, the tallest card shows the daily total once. Small cards may hide the
-badge to leave room for the entry. The thin strip at the right of the day
-shows when the AI ran.
+Each entry with overlapping AI work shows **Human** for the length of that
+entry and **AI** for execution on the same task during that interval. If one
+run spans two entries, each card shows only its own portion of the run.
+
+The day header includes AI execution across all attributed tasks, even when
+the timer was off. The 6 px strip on the right shows when the AI ran.
 
 Activity and Top tasks read the authorized local export when opened, when
 you return to the tab and once a minute while visible. The calendar keeps

@@ -266,12 +266,11 @@ command neither contacts a model nor changes a timer.
 Click a daily total or the 6 px strip on the right of a calendar day.
 A solid segment shows a task-linked execution interval in the task color. A hollow point marks
 an event with unknown duration. A dash indicates no measurement.
-On a calendar card, **Human** covers that entry and **Daily AI** covers the
-task's entire local day, including work outside tracked time. The daily
-figure appears once per task, on its tallest card that day. Hover over or
-select an entry badge for the overlap. Task details show the local reporting
-period for completed human entries, agent execution, elapsed time and measured
-tokens. Shared runs count once in a daily total.
+Every entry with overlapping AI work shows **Human** for the entry duration
+and **AI** for execution on the same task during that interval. The day header
+includes all attributed AI execution, including work outside human entries.
+Shared runs count once in the day total. Select a badge for exact entry times
+and the full task totals for the indicated reporting period.
 Parallel execution can exceed elapsed time. Details identify the local export
 time, native Codex turns, measured Hermes workers and derived parent intervals.
 Parent time excludes measured child intervals and stops at the last verified
