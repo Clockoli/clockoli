@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { taskWorkRequest } from '../src/background/message-policy.js';
 import { readTaskWork } from '../src/background/personal-time-bridge.js';
-import { summarize, inRange, workStatus } from '../src/ui/task-work.js';
+import { summarize, inRange } from '../src/ui/task-work.js';
 
 const origin = 'chrome-extension://example/';
 const msg = { type: 'GET_TASK_WORK' };
@@ -107,14 +107,6 @@ test('sync health cannot cross accounts or bypass a revoked folder', async () =>
   assert.equal(await request(), null);
 });
 
-test('freshness is independent of account validity and successful export', () => {
-  assert.match(workStatus(null), /unavailable/);
-  assert.match(workStatus(data, generated + 2 * 86400000), /Delayed.*Partial/);
-  const fresh = { ...data, health: {publication: generated, phase: 'ready', partial: false} };
-  assert.match(workStatus(fresh, generated), /Current/);
-  assert.doesNotMatch(workStatus(fresh, generated), /Partial/);
-});
-
 test('native resource rows require verified counters and instruction boundaries', async () => {
   const parent = { ...row, basis: 'derived-owned-parent' };
   assert.deepEqual((await read({ ...data, work: [parent] }))?.work, [parent]);
@@ -142,4 +134,51 @@ test('Hermes session usage belongs to one task at close with no request or durat
     { tasks: [0, 1] }, { tokens: null }, { reasoning: null }, { tokens: 28 }, { session: 'private' }])
     assert.equal(await read({ ...data, tasks: [...data.tasks, { ...data.tasks[0], url: 'https://github.com/a/b/issues/2' }],
       work: [{ ...row, tasks: [1] }, { ...bill, ...change }] }), null);
+});
+
+test('activity and tasks have no sync banner', async () => {
+  const { readFile } = await import('node:fs/promises');
+  for (const page of ['times', 'tasks']) {
+    const html = await readFile(new URL('../src/' + page + '/' + page + '.html', import.meta.url), 'utf8');
+    assert.equal(html.includes('task-work-status'), false);
+  }
+});
+
+test('visible, restored and foreground pages refresh without an old response winning', async t => {
+  const { observeTaskWork } = await import('../src/ui/task-work.js');
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.querySelector = doc.getElementById = () => null;
+  const waiting = [], seen = [];
+  let tick;
+  for (const [key, value] of Object.entries({
+    window: win, document: doc, chrome: { runtime: {
+      sendMessage: request => {
+        assert.deepEqual(request, msg);
+        return new Promise(resolve => waiting.push(resolve));
+      }
+    } }
+  })) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    t.after(() => before ? Object.defineProperty(globalThis, key, before) : delete globalThis[key]);
+  }
+  t.mock.method(globalThis, 'setInterval', callback => { tick = callback; });
+  observeTaskWork(data => seen.push(data?.generated));
+  doc.hidden = true;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  tick();
+  assert.equal(waiting.length, 1);
+  doc.hidden = false;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(waiting.length, 2);
+  waiting.pop()({ ok: true, data: { generated: 2 } });
+  waiting.pop()({ ok: true, data: { generated: 1 } });
+  await Promise.resolve();
+  win.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  waiting.pop()({ ok: true, data: { generated: 3 } });
+  await Promise.resolve();
+  tick();
+  waiting.pop()({ ok: true, data: null });
+  await Promise.resolve();
+  assert.deepEqual(seen, [2, 3, undefined]);
 });

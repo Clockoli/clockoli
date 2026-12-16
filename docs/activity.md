@@ -64,6 +64,11 @@ task, the tallest card shows the daily total once. Small cards may hide the
 badge to leave room for the entry. The thin strip at the right of the day
 shows when the AI ran.
 
+Activity and Top tasks read the authorized local export when opened, when
+you return to the tab and once a minute while visible. The calendar keeps
+the most recent valid results during a delay. Open a day or task for its
+reporting period and coverage. A dash means the duration is unknown.
+
 Hover over a badge for the exact durations, including AI execution during that
 entry. Select it to see those figures alongside the task totals. The date and
 time range above the totals applies to the whole task report. Select the day

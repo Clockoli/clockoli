@@ -199,33 +199,6 @@ export function taskWorkButton(data, url) {
     () => showTask(data, id));
 }
 
-const phaseLabels = {
-  collecting: 'Collecting', collected: 'Collected', waiting: 'Waiting for browser',
-  matching: 'Matching', ready: 'Current', partial: 'Partial coverage',
-  failed: 'Update failed', paused: 'Paused',
-};
-const updated = value => value ? date(value) + ' ' + clock(value) : 'Unavailable';
-
-export function workStatus(data, now = Date.now()) {
-  if (!data) return 'AI data unavailable';
-  const age = now - data.generated;
-  const state = age > 3600000 ? 'Delayed' : phaseLabels[data.health?.phase] || 'Partial coverage';
-  const partial = data.health?.partial !== false || data.health?.publication !== data.generated;
-  return ['AI · ' + state, partial && state !== 'Partial coverage' && 'Partial coverage',
-    'Exported ' + updated(data.generated)].filter(Boolean).join(' · ');
-}
-
-function renderHealth(data) {
-  const status = document.getElementById('task-work-status');
-  if (!status) return;
-  status.querySelector('summary').textContent = workStatus(data);
-  const h = data?.health;
-  status.querySelector('span').textContent = data
-    ? [phaseLabels[h?.phase], 'Collected ' + updated(h?.collection), 'Matched ' + updated(h?.matching),
-      'Exported ' + updated(data.generated), '— means unknown or outside coverage'].filter(Boolean).join(' · ')
-    : 'Check Clockoli CLI bridge access in Settings and the local background service.';
-}
-
 export function observeTaskWork(onChange) {
   let sequence = 0, previous;
   async function refresh() {
@@ -236,7 +209,6 @@ export function observeTaskWork(onChange) {
       if (result?.ok) data = result.data;
     } catch { /* A missing bridge must never block the human calendar. */ }
     if (sequence !== request) return;
-    renderHealth(data);
     const revision = JSON.stringify([data?.generated, data?.health?.partial, data?.health?.publication, data?.tasks, data?.work]);
     if (previous === revision) return;
     document.querySelector('dialog.task-work')?.close();
@@ -245,6 +217,9 @@ export function observeTaskWork(onChange) {
   }
   void refresh();
   window.addEventListener('focus', refresh);
+  // Returning to a tab in an already focused window need not fire focus.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) void refresh(); });
   setInterval(() => { if (!document.hidden) void refresh(); }, 60000);
 }
 
