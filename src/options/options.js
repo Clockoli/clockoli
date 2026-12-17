@@ -1,3 +1,4 @@
+import { repositoryFailureLabel, formatRepositoryCheckDiagnostics } from './repository-check-diagnostics.js';
 import { mountRunningStatus } from '../ui/running-status.js';
 import { onboardingStep, parseRepositoryTarget, selectOnlyEligibleRepository, settleBeforeDeadline } from './onboarding-flow.js';
 import { invoicingSettings, normalizeInvoicingSettings, normalizeProjects, parseRateFields } from '../domain/local-settings.js';
@@ -45,6 +46,7 @@ let queuedRepositoryCheck = null;
 let repositoryCheckFeedback = '';
 let repositoryCheckFeedbackError = false;
 let repositoryCheckError = '';
+let repositoryCheckDiagnostic = null;
 let choiceAccount = '';
 let installations = [];
 let choiceWrite = Promise.resolve();
@@ -1280,6 +1282,28 @@ function renderRepositoryCheckButton() {
   button.setAttribute('aria-busy', String(busy));
 }
 
+function clearRepositoryCheckDiagnostic() {
+  repositoryCheckDiagnostic = null;
+  $('repository-check-diagnostics-feedback').textContent = '';
+  $('repository-check-diagnostics-text').value = '';
+  $('repository-check-diagnostics-text').hidden = true;
+}
+
+function rememberRepositoryCheckDiagnostic(repository, failure = {}) {
+  clearRepositoryCheckDiagnostic();
+  repositoryCheckDiagnostic = {
+    target: repositoryTarget, account: repositoryChoiceAccount(), revision: repositoryLifecycle,
+    text: formatRepositoryCheckDiagnostics(repository, chrome.runtime.getManifest().version, failure),
+  };
+}
+
+function currentRepositoryCheckDiagnostic() {
+  return !repositoryInputDirty && !checkingRepositoryTarget && !autoCheckingRepositoryTarget
+    && repositoryCheckDiagnostic && repositoryCheckDiagnostic.target === repositoryTarget
+    && repositoryCheckDiagnostic.account === repositoryChoiceAccount()
+    && repositoryCheckDiagnostic.revision === repositoryLifecycle ? repositoryCheckDiagnostic : null;
+}
+
 function renderRepositoryAccess() {
   const owner = repositoryTarget.split('/')[0].toLowerCase();
   const installation = installations.find(item => item.accountLogin.toLowerCase() === owner);
@@ -1327,6 +1351,7 @@ function renderRepositoryAccess() {
     ? 'Clockoli cannot access this repository. It may be private, not granted to the App, awaiting approval, or the name may be incorrect. Its existence is not confirmed. Check the name and your GitHub access.'
     : selectedRepository ? repositoryInspectionStatus(selectedRepository) : '');
   targetStatus.hidden = checking || discoveryStatus === 'loading' || !targetStatus.textContent;
+  $('repository-check-diagnostics').hidden = targetStatus.hidden || !currentRepositoryCheckDiagnostic();
   if (error) input.setAttribute('aria-invalid', 'true');
   else input.removeAttribute('aria-invalid');
 }
@@ -1368,7 +1393,7 @@ function updateRepositoryConfirmation() {
 
 function repositoryInspectionStatus(repository) {
   if (checkingRepositoryTarget === repository.fullName && !repositoryInputDirty) return 'Checking access and storage…';
-  if (!repository.state) return 'Not checked';
+  if (!repository.state) return repositoryFailureLabel(repository.inspectionError) || 'Not checked';
   if (repositoryIsConnected(repository) && repository.ready !== false && !state?.candidateAuth && repository.eligible && (repository.storageState || repository.state) === 'initialized_member' && repository.canAdd) return 'Ready — connected';
   const storageState = repository.storageState || repository.state;
   if (storageState === 'initialized_member' && repository.ready) return 'Ready — not connected';
@@ -1380,6 +1405,8 @@ function repositoryInspectionStatus(repository) {
   const reasons = Array.isArray(repository.reasons) ? repository.reasons : [];
   if (reasons.includes('admin_required') || reasons.includes('administrator_required')
       || ((repository.ownerType === 'Organization' || repository.ownership === 'organization') && ['empty', 'uninitialized'].includes(storageState))) return 'Administrator setup required';
+  const inspectionFailure = repositoryFailureLabel(repository.inspectionError);
+  if (inspectionFailure) return inspectionFailure;
   if (reasons.includes('private_required')) return 'Unavailable — private repository required';
   if (reasons.includes('archived')) return 'Unavailable — repository is archived';
   if (reasons.includes('disabled')) return 'Unavailable — repository is disabled';
@@ -1622,7 +1649,12 @@ async function inspectNewlyGrantedTarget(revision, account) {
     const action = repositoryCanBeSelected(selectedRepository) ? repositoryAction(selectedRepository) : '';
     const reviewInitialization = repositoryActionKey(selectedRepository)?.startsWith('initialize_')
       && !pendingConfirmation && !repositoryActionApplying && !$('repository-access-panel').open;
-    repositoryCheckFeedback = `Checked ${repositoryTarget}: ${repositoryInspectionStatus(selectedRepository)}.${reviewInitialization
+    const status = repositoryInspectionStatus(selectedRepository);
+    repositoryCheckFeedbackError = status.startsWith('Unavailable');
+    if (repositoryCheckFeedbackError || status === 'Administrator setup required') {
+      rememberRepositoryCheckDiagnostic(selectedRepository, status === 'Administrator setup required' ? { code: 'administrator_required', stage: 'existing_storage' } : {});
+    } else clearRepositoryCheckDiagnostic();
+    repositoryCheckFeedback = `Checked ${repositoryTarget}: ${status}.${reviewInitialization
       ? ' Review the initialization details and confirm to continue.' : action ? ` Choose ${action} to continue.` : ''}`;
     if (reviewInitialization) reviewSelectedRepository();
     if (action) message(reviewInitialization
@@ -1633,6 +1665,7 @@ async function inspectNewlyGrantedTarget(revision, account) {
         || repositoryInputDirty || repositoryTarget !== inspectedTarget) return;
     repositoryCheckFeedback = `Check failed: ${error.message}. Press Check to retry.`;
     repositoryCheckFeedbackError = true;
+    rememberRepositoryCheckDiagnostic(target, { stage: 'inspection_request', code: error.code, status: error.status });
   } finally {
     if (autoCheckingRepositoryTarget === inspectedTarget) autoCheckingRepositoryTarget = '';
     if (revision === repositoryLifecycle && account === repositoryChoiceAccount()) {
@@ -1734,6 +1767,8 @@ function cancelRepositoryGrantHandoff() {
 }
 function stopRepositoryMonitoring() {
   repositoryLifecycle++;
+  clearRepositoryCheckDiagnostic();
+  $('repository-check-diagnostics').hidden = true;
   if (discoveryStatus === 'loading') { discoveryStatus = 'idle'; renderRepositoryLoading(); }
   clearTimeout(repositoryMonitorTimer); repositoryMonitorTimer = null;
   cancelRepositoryGrantHandoff();
@@ -2759,6 +2794,7 @@ async function checkRepositoryTarget(rawTarget, fromList = false, keepInput = fa
   const revision = repositoryLifecycle;
   const account = repositoryChoiceAccount();
   let completed = false;
+  let stage = 'discovery';
   try {
     const invited = parseClockoliInvitationUrl(rawTarget);
     const target = invited || parseRepositoryTarget(rawTarget);
@@ -2768,6 +2804,7 @@ async function checkRepositoryTarget(rawTarget, fromList = false, keepInput = fa
       $('repository-target').value = invited;
     }
     checkingRepositoryTarget = target;
+    clearRepositoryCheckDiagnostic();
     repositorySuggestionsOpen = false;
     repositoryCheckError = '';
     repositoryCheckFeedback = '';
@@ -2786,9 +2823,13 @@ async function checkRepositoryTarget(rawTarget, fromList = false, keepInput = fa
     const result = await discoverRepositories();
     if (!result || revision !== repositoryLifecycle || account !== repositoryChoiceAccount() || setupCancelled) return;
     if (result.blocked) {
-      if (keepInput) { repositoryCheckFeedback = `Check blocked: ${result.blocked.message}`; repositoryCheckFeedbackError = true; }
+      if (keepInput && !repositoryInputDirty && repositoryTarget === target) {
+        repositoryCheckFeedback = `Check blocked: ${result.blocked.message}`; repositoryCheckFeedbackError = true;
+        rememberRepositoryCheckDiagnostic(null, { stage, code: result.blocked.code });
+      }
       return;
     }
+    stage = 'inspection_request';
     await inspectSelectedRepository(target, revision, account);
     if (revision !== repositoryLifecycle || account !== repositoryChoiceAccount() || setupCancelled) return;
     completed = true;
@@ -2805,7 +2846,10 @@ async function checkRepositoryTarget(rawTarget, fromList = false, keepInput = fa
   } catch (error) {
     if (revision === repositoryLifecycle && account === repositoryChoiceAccount() && !setupCancelled && !repositoryInputDirty) {
       repositoryCheckError = checkingRepositoryTarget;
-      if (keepInput) { repositoryCheckFeedback = `Check failed: ${error.message}. Press Check to retry.`; repositoryCheckFeedbackError = true; }
+      if (keepInput) {
+        repositoryCheckFeedback = `Check failed: ${error.message}. Press Check to retry.`; repositoryCheckFeedbackError = true;
+        rememberRepositoryCheckDiagnostic(selectedRepository, { stage, code: error.code, status: error.status });
+      }
       message(error.message, 'error');
     }
   } finally {
@@ -2818,6 +2862,11 @@ async function checkRepositoryTarget(rawTarget, fromList = false, keepInput = fa
           ? 'Checked. Ready, but not connected yet. Select "Connect repository" below to start using it.'
           : `Checked ${repositoryTarget}: ${status}.`;
         repositoryCheckFeedbackError = status.startsWith('Unavailable');
+        if (repositoryCheckFeedbackError || status === 'Administrator setup required') {
+          const failure = !selectedRepository ? { stage: 'repository_lookup', code: 'repository_access_required' }
+            : status === 'Administrator setup required' ? { stage: 'existing_storage', code: 'administrator_required' } : {};
+          rememberRepositoryCheckDiagnostic(selectedRepository, failure);
+        }
       }
       renderRepositoryAccess();
       renderDestinationCards();
@@ -2835,6 +2884,7 @@ function checkEnteredRepositoryTarget() {
   try {
     if (!parseClockoliInvitationUrl(input.value)) parseRepositoryTarget(input.value);
   } catch {
+    clearRepositoryCheckDiagnostic();
     repositoryCheckFeedback = 'Enter a valid Clockoli invitation link, GitHub repository URL, or owner/name.';
     repositoryCheckFeedbackError = true;
     repositoryCheckError = '';
@@ -2857,6 +2907,22 @@ $('repository-target').addEventListener('blur', event => {
 });
 $('check-repository-target').addEventListener('click', () => checkEnteredRepositoryTarget());
 $('connect-checked-repository').addEventListener('click', () => reviewSelectedRepository());
+$('copy-repository-check-diagnostics').addEventListener('click', async () => {
+  const diagnostic = currentRepositoryCheckDiagnostic();
+  if (!diagnostic) return;
+  try {
+    await navigator.clipboard.writeText(diagnostic.text);
+    if (currentRepositoryCheckDiagnostic() === diagnostic) $('repository-check-diagnostics-feedback').textContent = 'Copied';
+  } catch {
+    if (currentRepositoryCheckDiagnostic() !== diagnostic) return;
+    const field = $('repository-check-diagnostics-text');
+    field.value = diagnostic.text;
+    field.hidden = false;
+    field.focus();
+    field.select();
+    $('repository-check-diagnostics-feedback').textContent = 'Clipboard unavailable. Copy the selected text.';
+  }
+});
 $('repository-target').addEventListener('input', () => {
   clearTimeout(repositoryGrantReturnTimer); repositoryGrantReturnTimer = null;
   repositoryReturnLeftPage = false;
@@ -2865,6 +2931,7 @@ $('repository-target').addEventListener('input', () => {
   repositorySuggestionsOpen = inputValue.length >= 2 && !inputValue.includes('://');
   // Editing is not permission to apply an earlier inspection/confirmation.
   repositoryInputDirty = true;
+  clearRepositoryCheckDiagnostic();
   repositoryCheckError = '';
   selectedRepository = null;
   updateRepositoryConfirmation();

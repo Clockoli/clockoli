@@ -94,6 +94,8 @@ export class OnboardingCoordinator {
           repository.ready = false;
           repository.eligible = false;
           repository.inspectionError = 'restored_storage_unverified';
+          repository.inspectionStage = 'restored_storage';
+          if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) repository.inspectionHttpStatus = error.status;
         }
         continue;
       }
@@ -121,6 +123,8 @@ export class OnboardingCoordinator {
         if (!repository.branchSetupRequired) {
           repository.eligible = false;
           repository.inspectionError = 'personal_branch_unverified';
+          repository.inspectionStage = 'personal_storage';
+          if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) repository.inspectionHttpStatus = error.status;
         }
       }
     }
