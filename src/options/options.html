@@ -160,6 +160,11 @@
               </div>
             </form>
             <p id="repository-target-status" class="repository-check-status" role="status" aria-live="polite" hidden></p>
+            <div id="repository-check-diagnostics" hidden>
+              <button id="copy-repository-check-diagnostics" type="button" class="secondary">Copy diagnostics</button>
+              <span id="repository-check-diagnostics-feedback" role="status" aria-live="polite"></span>
+              <textarea id="repository-check-diagnostics-text" aria-label="Repository check diagnostics" readonly rows="6" hidden></textarea>
+            </div>
             <button id="connect-checked-repository" type="button" hidden>Connect repository</button>
           </div>
           <div id="new-repository-option" class="new-repository-option" hidden>

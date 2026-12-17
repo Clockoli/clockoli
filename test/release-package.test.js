@@ -80,6 +80,7 @@ const EXPECTED_RUNTIME_INVENTORY = [
   'src/options/options.css',
   'src/options/options.html',
   'src/options/options.js',
+  'src/options/repository-check-diagnostics.js',
   'src/reports/reports.css',
   'src/reports/reports.html',
   'src/reports/reports.js',
