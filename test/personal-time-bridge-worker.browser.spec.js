@@ -1,12 +1,12 @@
 import { test, expect, chromium } from '@playwright/test';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const extension = new URL('../', import.meta.url).pathname;
 
 test('real worker arms the bridge alarm without a connection or repository access', async () => {
-  const scratch = join(homedir(), '.hermes/cache/scratch');
+  const scratch = join(tmpdir(), 'clockoli-browser-tests');
   await mkdir(scratch, { recursive: true });
   const profile = await mkdtemp(join(scratch, 'clockoli-worker-bridge-'));
   let context;
@@ -15,12 +15,39 @@ test('real worker arms the bridge alarm without a connection or repository acces
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`] });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     const errors = [];
-    worker.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const warnings = [];
+    worker.on('console', message => {
+      if (message.type() === 'error') errors.push(message.text());
+      if (message.type() === 'warning') warnings.push(message.text());
+    });
     worker.on('pageerror', error => errors.push(error.message));
     await expect.poll(() => worker.evaluate(async () => {
       const alarm = await chrome.alarms.get('personal-time-bridge');
       return alarm?.periodInMinutes;
     })).toBe(1);
+    const scheduled = await worker.evaluate(async () => {
+      const bridge = await chrome.alarms.get('personal-time-bridge');
+      await chrome.alarms.create('sync-pending', { when: Date.now() + 500 });
+      return bridge.scheduledTime;
+    });
+    await expect.poll(() => worker.evaluate(async () => Boolean(await chrome.alarms.get('sync-pending')))).toBe(false);
+    expect(await worker.evaluate(async () => (await chrome.alarms.get('personal-time-bridge')).scheduledTime)).toBe(scheduled);
+
+    await worker.evaluate(async () => {
+      await chrome.alarms.clear('personal-time-bridge');
+      const original = chrome.alarms.get;
+      chrome.alarms.get = function (name, ...args) {
+        if (name !== 'personal-time-bridge') return original.call(this, name, ...args);
+        chrome.alarms.get = original;
+        return Promise.reject(new Error('fixture private error detail'));
+      };
+      await chrome.alarms.create('sync-pending', { when: Date.now() + 500 });
+    });
+    await expect.poll(() => warnings).toContain('Clockoli personal-time-bridge alarm registration failed (get)');
+    expect(warnings.join('\n')).not.toContain('fixture private error detail');
+    await worker.evaluate(() => chrome.alarms.create('sync-pending', { when: Date.now() + 500 }));
+    await expect.poll(() => worker.evaluate(async () =>
+      (await chrome.alarms.get('personal-time-bridge'))?.periodInMinutes), { timeout: 5000 }).toBe(1);
     expect(errors).toEqual([]);
   } finally {
     await context?.close();
@@ -28,8 +55,8 @@ test('real worker arms the bridge alarm without a connection or repository acces
   }
 });
 
-test('fresh worker recovers a Settings-saved OPFS bridge handle after browser restart', async () => {
-  const scratch = join(homedir(), '.hermes/cache/scratch');
+test('fresh worker restores bridge polling and keeps a persisted active timer', async () => {
+  const scratch = join(tmpdir(), 'clockoli-browser-tests');
   await mkdir(scratch, { recursive: true });
   const profile = await mkdtemp(join(scratch, 'clockoli-worker-bridge-restart-'));
   const fixture = await mkdtemp(join(scratch, 'clockoli-worker-bridge-extension-'));
@@ -85,6 +112,21 @@ globalThis.__readBridgeFixture = async () => {
       await writer.close();
       await store.setPersonalTimeBridgeHandle(folder);
     });
+    const timer = await page.evaluate(async () => {
+      const { ChromeStore, IndexedDbBackend } = await import(chrome.runtime.getURL('src/storage/chrome-store.js'));
+      const { buildActiveTimer } = await import(chrome.runtime.getURL('src/domain/records.js'));
+      const backend = new IndexedDbBackend();
+      const startedAt = new Date().toISOString();
+      const record = buildActiveTimer({ user: 'alice', id: '01K2ABCDEF0123456789ABCDE0',
+        actor: { kind: 'human', id: 'github:42', name: 'alice' },
+        producer: { kind: 'browser_extension', name: 'clockoli-chrome', version: '1' },
+        taskUrl: 'https://example.com/task', taskTitle: 'Fixture task', startedAt,
+        entryDate: startedAt.slice(0, 10), timezone: 'UTC' });
+      await backend.setMany({ activeTimer: { destinationId: 'github:12', record } });
+      return (await new ChromeStore(backend).getTrackingSnapshot()).activeTimer;
+    });
+    expect(timer.record.id).toBe('01K2ABCDEF0123456789ABCDE0');
+    await initialWorker.evaluate(() => chrome.alarms.clear('personal-time-bridge'));
     await context.close();
     context = undefined;
 
@@ -93,6 +135,8 @@ globalThis.__readBridgeFixture = async () => {
     watchContext(context);
     const freshWorker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     expect(freshWorker.url()).toBe(workerUrl);
+    await expect.poll(() => freshWorker.evaluate(async () =>
+      (await chrome.alarms.get('personal-time-bridge'))?.periodInMinutes)).toBe(1);
     const recovered = await freshWorker.evaluate(() => globalThis.__readBridgeFixture());
     expect(recovered).toEqual({ kind: 'directory', name: 'bridge', permission: 'granted',
       fileSize: 22, contents: 'bridge-restart-fixture' });
@@ -125,6 +169,11 @@ globalThis.__readBridgeFixture = async () => {
       return { complete, request: await (await folder.getFileHandle('request.json')).getFile().then(file => file.text()) };
     }, nonce);
     expect(outcome).toEqual({ complete: false, request: requestText });
+    const activeAfter = await freshPage.evaluate(async () => {
+      const { ChromeStore } = await import(chrome.runtime.getURL('src/storage/chrome-store.js'));
+      return (await new ChromeStore().getTrackingSnapshot()).activeTimer;
+    });
+    expect(activeAfter).toEqual(timer);
     expect(githubRequests).toEqual([]);
     expect(errors).toEqual([]);
   } finally {

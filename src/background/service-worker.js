@@ -2886,12 +2886,23 @@ async function applyToolbarClickMode(mode) {
 // The extension has no default popup. Restore the saved choice on worker startup.
 void store.getToolbarClickMode().then(applyToolbarClickMode).catch(() => console.warn('Could not configure toolbar click behavior.'));
 const PERSONAL_TIME_BRIDGE_ALARM = 'personal-time-bridge';
-async function ensurePersonalTimeBridgeAlarm() {
-  try {
-    if (!await chrome.alarms.get(PERSONAL_TIME_BRIDGE_ALARM)) {
-      await chrome.alarms.create(PERSONAL_TIME_BRIDGE_ALARM, { periodInMinutes: 1 });
-    }
-  } catch { /* Browser alarm support may be unavailable on another target. */ }
+let personalTimeBridgeAlarmRegistration = null;
+function ensurePersonalTimeBridgeAlarm() {
+  if (!personalTimeBridgeAlarmRegistration) {
+    personalTimeBridgeAlarmRegistration = (async () => {
+      let operation = 'get';
+      try {
+        const existing = await chrome.alarms.get(PERSONAL_TIME_BRIDGE_ALARM);
+        if (existing?.periodInMinutes === 1) return;
+        operation = 'create';
+        await chrome.alarms.create(PERSONAL_TIME_BRIDGE_ALARM, { periodInMinutes: 1 });
+      } catch {
+        // Keep the diagnostic free of browser error text and local data.
+        console.warn(`Clockoli personal-time-bridge alarm registration failed (${operation})`);
+      }
+    })().finally(() => { personalTimeBridgeAlarmRegistration = null; });
+  }
+  return personalTimeBridgeAlarmRegistration;
 }
 let personalTimeBridgeRun = null;
 function servicePersonalTimeBridgeAlarm() {
@@ -2916,6 +2927,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === PERSONAL_TIME_BRIDGE_ALARM) void servicePersonalTimeBridgeAlarm();
   if (alarm.name === AGENT_ALARM) void scanAgentActivity('alarm').catch(() => {});
   if (alarm.name === 'sync-pending') {
+    void ensurePersonalTimeBridgeAlarm();
     void syncPendingNow().catch(() => {}).finally(() => pullRemoteNow().catch(() => {}));
   }
   if (alarm.name === 'sync-pending-idle-fallback') void syncPendingNow().catch(() => {});
