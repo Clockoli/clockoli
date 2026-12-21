@@ -219,20 +219,20 @@ function taskProjection(data, scope) {
     const fields = 'agent,at,cached,duration,end,input,output,reasoning,request,tasks,tokens,write';
     const owned = row?.basis === 'derived-owned-parent';
     const parent = owned || row?.basis === 'derived-parent' || row?.basis === 'derived-prefix';
-    const timedTurn = row?.basis === 'native-turn' || row?.basis === 'event-turn';
+    // Interrupted Codex turns can have verified counters without a complete duration.
+    const codexTurn = row?.agent === 'codex' && ['native-turn', 'event-turn', 'shared-turn'].includes(row.basis);
+    const eventTurn = row?.basis === 'event-turn' && ['claude', 'opencode'].includes(row.agent);
     const session = row?.basis === 'hermes-session';
     if (session) {
       // Zero is reserved for task-only usage. No native session identifier crosses the bridge.
       if (!exact(row, fields.replace('at,cached', 'at,basis,cached')) || row.agent !== 'hermes' ||
           row.request !== 0 || row.duration !== null || row.at !== row.end || row.tasks?.length !== 1 ||
           row.tokens === null || row.reasoning === null) return null;
-    } else if (parent || timedTurn) {
-      if (!exact(row, fields.replace('at,cached', 'at,basis,cached')) || !natural(row.duration)) return null;
-      if (parent && (row.agent !== 'hermes' || row.end - row.duration < row.at ||
+    } else if (parent || codexTurn || eventTurn) {
+      if (!exact(row, fields.replace('at,cached', 'at,basis,cached'))) return null;
+      if (parent && (row.agent !== 'hermes' || !natural(row.duration) || row.end - row.duration < row.at ||
           (owned ? row.tokens === null : ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'].some(key => row[key] !== null)))) return null;
-      if (timedTurn && row.agent !== 'codex' &&
-          !(row.basis === 'event-turn' && ['claude', 'opencode'].includes(row.agent) &&
-            row.duration > 0 && row.end - row.duration === row.at)) return null;
+      if (eventTurn && (!natural(row.duration) || row.duration === 0 || row.end - row.duration !== row.at)) return null;
     } else if (!exact(row, fields)) return null;
     if (
         !['claude', 'codex', 'hermes', 'opencode'].includes(row.agent) || !natural(row.request) || (!session && !row.request) ||

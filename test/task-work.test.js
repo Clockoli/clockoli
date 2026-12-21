@@ -120,6 +120,21 @@ test('native resource rows require verified counters and instruction boundaries'
   assert.equal(await read({ ...data, work: [{ ...parent, agent: 'codex' }] }), null);
 });
 
+test('Codex shared turns and interrupted turns retain verified resources in the projection', async () => {
+  const shared = { ...row, agent: 'codex', basis: 'shared-turn' };
+  const interrupted = { ...shared, request: 2, basis: 'event-turn', duration: null };
+  const work = [shared, interrupted];
+  const projection = await read({ ...data, work });
+  assert.deepEqual(projection?.work, work);
+  assert.deepEqual([summarize(projection.work).duration, summarize(projection.work).tokens],
+    [shared.duration, shared.tokens + interrupted.tokens]);
+  for (const change of [{ agent: 'claude' }, { basis: 'unknown-turn' }, { duration: -1 },
+    { tokens: 28 }, { request: 0 }, { tasks: [1] }]) {
+    assert.equal(await read({ ...data, work: [shared, { ...interrupted, ...change }] }), null);
+  }
+  assert.equal(await read({ ...data, work: [{ ...shared, agent: 'hermes' }] }), null);
+});
+
 test('Hermes session usage belongs to one task at close with no request or duration', async () => {
   const bill = { ...row, basis: 'hermes-session', request: 0, duration: null, at: row.end };
   const value = await read({ ...data, work: [row, bill] });
