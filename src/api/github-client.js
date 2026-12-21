@@ -859,7 +859,7 @@ export class GitHubClient {
     return this.request(this.contentUrl(path), { method: 'DELETE', body: JSON.stringify({ message, sha, branch: this.branch }) });
   }
 
-  async updateTextsAtomic(changes, message, { guards = [], expectedHeadSha = null } = {}) {
+  async updateTextsAtomic(changes, message, { guards = [], expectedHeadSha = null, beforePublish = null } = {}) {
     if (!Array.isArray(changes) || !changes.length || !Array.isArray(guards) || (changes.length < 2 && !guards.length)) throw new Error('At least two changed or guarded file paths are required');
     if (expectedHeadSha !== null && typeof expectedHeadSha !== 'string') throw new Error('Expected branch head SHA must be a string or null');
     await this.assertStableDestinationForWrite();
@@ -901,6 +901,9 @@ export class GitHubClient {
     }
     const nextTree = await this.request(`${base}/git/trees`, { method: 'POST', body: JSON.stringify({ base_tree: treeSha, tree }) });
     const nextCommit = await this.request(`${base}/git/commits`, { method: 'POST', body: JSON.stringify({ message, tree: nextTree.sha, parents: [parentSha] }) });
+    // The commit object exists, but is not yet published. A caller can
+    // durably record its SHA before the potentially ambiguous ref update.
+    if (beforePublish) await beforePublish(nextCommit.sha);
     try { await this.request(updateRefPath, { method: 'PATCH', body: JSON.stringify({ sha: nextCommit.sha, force: false }) }); }
     catch (error) {
       if (error?.code === 'branch_policy_rejected') throw error;

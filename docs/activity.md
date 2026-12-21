@@ -12,15 +12,15 @@ When you open it from an HTTP(S) page, the **From current page** banner lets you
 
 ## Browse weeks
 
-Use the arrows to move between weeks. The next-week arrow is disabled when the current week is displayed.
+Use the arrows to move between weeks. In **List**, you can browse future weeks to inspect planned time off; choose **Edit** on a time off entry to open [Time off](time-off.md) for changes. The next-week arrow remains disabled at the current week in Timeline and Calendar.
 
 Clockoli remembers your selected view. Switching between Timeline, Calendar, and List returns to the current week; navigating within a view keeps the week you chose.
 
 The summary shows:
 
 - **Today:** time tracked on the current local day, even if you are viewing a different week.
-- **Total tracked:** time in the selected week.
-- **Tasks worked on:** distinct tasks in that week.
+- **Total tracked:** work time in the selected week, excluding time off. Taken time off appears separately below this total when nonzero.
+- **Tasks worked on:** distinct work tasks in that week, excluding time off.
 
 Pending local changes appear in Activity before they reach GitHub. Reports uses committed GitHub data instead; see [Sync and offline work](sync.md).
 
@@ -102,11 +102,11 @@ If an edit is rejected, the original entry remains unchanged and Activity explai
 
 ## List
 
-List groups the selected week's entries by date and offers direct time editing, task links, descriptions, and start/stop actions.
+List groups the selected week's entries by date and offers direct time editing, task links, descriptions, and start/stop actions. Planned time off is grouped in a collapsed section above the ordinary history, with the number of days, the dates (consecutive days are combined into ranges), and total planned hours. Expand it to inspect the individual dates. Taken time off remains in the ordinary history, and search results show matching planned entries directly.
 
 ![Activity List with dated time entries and search](images/activity-list.png)
 
-Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Their hours still count toward tracked-time totals.
+Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Entries on configured time off tasks show a **Time off** badge (or **Planned time off** until their end time) and are billable in reports. Use [Time off](time-off.md) to edit or cancel planned time off as a group. Taken time off hours are shown separately in the weekly summary.
 
 Edit an entry's Start or End directly, then select **Save time**. You can also edit its URL, title, description, and Non-billable status or select **Delete**. Some changes to adjacent entries are linked; see [Correct times inline](editing-time.md#correct-times-inline).
 
@@ -120,9 +120,8 @@ The first search may load older history. If a repository cannot be read, Activit
 
 Activity loads the selected week from GitHub while keeping locally accepted changes visible. An incomplete read can disable editing, and a failed read offers **Retry**.
 
-Overlapping entries may prevent Timeline or Calendar from displaying a week. Use **Go to List** to inspect and correct the affected entries; do not treat an empty-looking view as evidence that records were deleted.
+If saved entries overlap, Timeline and Calendar switch to List for correction. For pending sync conflicts, open **Review sync issues** and keep browser data until the changes reach GitHub. See [Troubleshooting](troubleshooting.md#synchronization-and-conflicts).
 
-When synchronization needs attention, open **Review sync issues** in Activity. See [Troubleshooting](troubleshooting.md#synchronization-and-conflicts).
+## AI execution in Calendar
 
-
-For the selected day, **Show activity** also overlays AI intervals on the existing Calendar entries. The narrow right-side rail uses green for proposed matches and muted gray for unresolved temporal overlaps; unassigned turns can be hidden without changing stored data. Turns attributed to another task do not appear on that entry's rail. The calendar clips each span to both the analyzed entry and the visible calendar segment. The label counts only visible turns and their union duration. A subpixel turn may have a one-pixel visual marker; precise source times remain in collapsed diagnostics. No activity outside tracked entries is rendered. The overlay is a local, selected-day snapshot, not continuous tracking or a confirmed measurement of developer idle time.
+When the local Clockoli CLI bridge has measured activity attributed to a task, Calendar shows it on a narrow strip at its execution time, including outside human-tracked intervals. Each human entry shows only the AI execution attributed to that task within the entry's interval. Daily totals include all attributed AI execution for the day. Task details include the available execution and token measurements for the reporting period.
