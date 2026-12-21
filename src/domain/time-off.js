@@ -50,7 +50,7 @@ export function classifyTimeOffRecords(records, configsByDestination, now = new 
       ...record,
       isTimeOff: true,
       isPlannedTimeOff: new Date(record.endedAt).getTime() > instant,
-      metadata: { ...(record.metadata ?? {}), billable: false },
+      metadata: { ...(record.metadata ?? {}), billable: true },
     };
   });
 }

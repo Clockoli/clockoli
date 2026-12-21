@@ -28,7 +28,7 @@ Filter by **Time type** (All, Work, or Time off), **Client**, **People**, **Proj
 
 A **Source** is where the tracked task lives: the GitHub `owner/repository` for an issue or pull request, or the hostname for another website. A **Time repository** is where its record is stored.
 
-The summary shows total tracked time, Work, Time off, Planned time off, billable amount, entries, people, and sources. Total tracked includes completed time off, but not future planned time off. Time off is not billable. **Non-billable** entries still count toward tracked time, but add nothing to billable amounts. You can mark completed entries non-billable in [Add and edit time](editing-time.md#edit-a-completed-entry).
+The summary shows total tracked time, Work, Time off, Planned time off, billable amount, entries, people, and sources. Total tracked and billable amount include planned and taken time off in the selected period. An invoice includes those days for its selected client even when the time off task has no project assignment. **Non-billable** work entries still count toward tracked time, but add nothing to billable amounts. You can mark work entries non-billable in [Add and edit time](editing-time.md#edit-a-completed-entry).
 
 ## Team time off
 

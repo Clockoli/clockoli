@@ -378,7 +378,9 @@ function selectedInvoiceClient() {
 
 function invoiceProjectName(record) { return projectNameForUrl(taskUrlOf(record), state.projectDefinitions, state.otherProjectName); }
 
-function invoiceFilteredRecords() { return currentFilteredRecords().filter(record => state.invoiceProjects.has(invoiceProjectName(record))); }
+function invoiceFilteredRecords() {
+  return currentFilteredRecords().filter(record => record.isTimeOff || state.invoiceProjects.has(invoiceProjectName(record)));
+}
 
 function renderInvoiceProjectWarnings() {
   const client = selectedInvoiceClient(), notices = [];
@@ -674,7 +676,8 @@ function renderSummary(filtered, totals) {
   const total = filtered.reduce((sum, record) => sum + (Number(record.durationSeconds) || 0), 0);
   $('summary-time').textContent = formatClockDuration(total);
   const work = filtered.filter(record => !record.isTimeOff).reduce((sum, record) => sum + (Number(record.durationSeconds) || 0), 0);
-  const pto = total - work;
+  const pto = filtered.filter(record => record.isTimeOff && !record.isPlannedTimeOff)
+    .reduce((sum, record) => sum + (Number(record.durationSeconds) || 0), 0);
   const planned = filterReportRecords(state.plannedRecords, selectedFilters())
     .reduce((sum, record) => sum + (Number(record.durationSeconds) || 0), 0);
   $('summary-work').textContent = formatClockDuration(work);
@@ -899,14 +902,14 @@ async function loadBillableAnalytics(filtered, request, key) {
 
 function render() {
   if (!state.range) return;
-  const facets = buildFacets([...state.records, ...state.plannedRecords], selectedFilters());
+  const facets = buildFacets(state.records, selectedFilters());
   for (const key of FACET_KEYS) {
     renderFacet($(`${key}-facet`), facets[key], state[key], state[`${key}Search`], () => updateSelectionIntent(key));
   }
-  const allPeople = [...new Set([...state.records, ...state.plannedRecords].map(record => record.user))];
+  const allPeople = [...new Set(state.records.map(record => record.user))];
   const allProjects = facets.projects.map(project => project.value);
-  const allRepositories = [...new Set([...state.records, ...state.plannedRecords].map(record => taskSource(record)))];
-  const allTimeRepositories = [...new Set([...state.records, ...state.plannedRecords].map(record => timeRepository(record)))];
+  const allRepositories = [...new Set(state.records.map(record => taskSource(record)))];
+  const allTimeRepositories = [...new Set(state.records.map(record => timeRepository(record)))];
   $('people-all').textContent = allPeople.length && allPeople.every(value => state.people.has(value)) ? 'Unselect all' : 'Select all';
   $('projects-all').textContent = allProjects.length && allProjects.every(value => state.projects.has(value)) ? 'Unselect all' : 'Select all';
   $('repositories-all').textContent = allRepositories.length && allRepositories.every(value => state.repositories.has(value)) ? 'Unselect all' : 'Select all';
@@ -952,7 +955,7 @@ function applyReportResult(result, range, reportingUtc, { cached = false } = {})
     // Project the reporting date once so billing and invoice consumers share the report basis.
     const all = result.records.map(record => ({ ...record, entryDate: recordDate(record, reportingUtc) }));
     state.plannedRecords = all.filter(record => record.isTimeOff && new Date(record.endedAt).getTime() > Date.now());
-    state.records = all.filter(record => !record.isTimeOff || new Date(record.endedAt).getTime() <= Date.now());
+    state.records = all;
     state.sourceRepository = result.sourceRepository; state.branch = result.branch;
     state.sourceRepositories = result.sourceRepositories || (result.sourceRepository ? [result.sourceRepository] : []);
     state.partial = Boolean(result.partial); state.readStatus = result.readStatus || [];
@@ -967,7 +970,7 @@ function applyReportResult(result, range, reportingUtc, { cached = false } = {})
     state.projectDefinitions = result.billing?.projects || [];
     state.otherProjectName = result.billing?.otherProjectName || 'Other';
     state.otherProjectClient = result.billing?.otherProjectClient || '';
-    const available = buildFacets([...state.records, ...state.plannedRecords], { projectDefinitions: state.projectDefinitions, otherProjectName: state.otherProjectName });
+    const available = buildFacets(state.records, { projectDefinitions: state.projectDefinitions, otherProjectName: state.otherProjectName });
     if (firstLoad) {
       state.allSelected = { people: false, projects: true, repositories: true, timeRepositories: true };
       const currentUsers = result.currentUsers ? Object.values(result.currentUsers) : (result.currentUser ? [result.currentUser] : []);

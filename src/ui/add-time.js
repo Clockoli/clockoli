@@ -210,10 +210,10 @@ export function mountAddTime(button, { send, onAdded = () => location.reload(), 
   const refreshPtoState = () => {
     const pto = ptoIsSelected();
     ptoHint.hidden = !pto;
-    ptoHint.textContent = pto ? 'Time off · Use the Time off page to plan and edit absences. This time is always non-billable.' : '';
+    ptoHint.textContent = pto ? 'Time off · Use the Time off page to plan and edit absences. This time is billable.' : '';
     if (pto) {
       if (previousNonBillable === null) previousNonBillable = nonBillable.checked;
-      nonBillable.checked = true;
+      nonBillable.checked = false;
     } else if (previousNonBillable !== null) {
       nonBillable.checked = previousNonBillable;
       previousNonBillable = null;

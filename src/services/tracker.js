@@ -4638,7 +4638,7 @@ export class TrackerService {
         const id = this.uniqueRecordId(start.getTime(), usedIds);
         const active = this.buildActive({
           id, taskUrl: change.taskUrl, taskTitle: change.taskTitle, description: change.description,
-          startedAt: start, entryDate: item.date, timezone, billable: false,
+          startedAt: start, entryDate: item.date, timezone, billable: true,
           metadata: { clockoli: { timeOffGroupId: groupId } },
         });
         const entry = buildEntry({ active, endedAt: end,

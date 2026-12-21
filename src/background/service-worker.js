@@ -2057,7 +2057,7 @@ async function handle(message, sender) {
       const isTimeOff = await timeOffTaskForDestination(destinationId, payload.taskUrl);
       const tracker = await trackerForDestination(destinationId, { localOnly: true });
       const { destinationId: _requestedDestination, ...range } = payload;
-      const result = await tracker.addDayRange({ ...range, billable: isTimeOff ? false : range.billable, allowFuture: isTimeOff });
+      const result = await tracker.addDayRange({ ...range, billable: isTimeOff ? true : range.billable, allowFuture: isTimeOff });
       if (result.pending) requestPendingSync();
       return { ...result, destinationId };
     }
@@ -2076,7 +2076,7 @@ async function handle(message, sender) {
       if (future && !isTimeOff) throw new Error('Only time off tasks may be scheduled in the future.');
       const tracker = await trackerForDestination(destinationId, { localOnly: true });
       const { destinationId: _requestedDestination, ...entry } = payload;
-      const result = await tracker.addTime({ ...entry, billable: isTimeOff ? false : entry.billable }, { background: true, allowFuture: isTimeOff });
+      const result = await tracker.addTime({ ...entry, billable: isTimeOff ? true : entry.billable }, { background: true, allowFuture: isTimeOff });
       if (result.pending || result.active?._pending) requestPendingSync();
       return { ...result, destinationId };
     }
@@ -2087,7 +2087,7 @@ async function handle(message, sender) {
         : await resolveStartDestinationId(store, taskUrl);
       const tracker = await trackerForDestination(destinationId, { localOnly: true });
       const isTimeOff = await timeOffTaskForDestination(destinationId, taskUrl);
-      const result = await tracker.start(taskUrl, message.taskTitle ?? message.issueTitle ?? '', message.description || '', { background: true, billable: isTimeOff ? false : optionalBillable(message.billable) });
+      const result = await tracker.start(taskUrl, message.taskTitle ?? message.issueTitle ?? '', message.description || '', { background: true, billable: isTimeOff ? true : optionalBillable(message.billable) });
       if (result._pending) requestPendingSync();
       return { ...result, destinationId };
     }
@@ -2117,16 +2117,16 @@ async function handle(message, sender) {
       const selectedDestinationId = requestedStartDestinationId(taskUrl, message.destinationId, sender, extensionOrigin, 'SWITCH_TASK');
       const targetDestinationId = selectedDestinationId ? await requireConfiguredDestinationId(store, selectedDestinationId)
         : await resolveStartDestinationId(store, taskUrl);
-      const nextBillable = await timeOffTaskForDestination(targetDestinationId, taskUrl) ? false : undefined;
+      const nextBillable = await timeOffTaskForDestination(targetDestinationId, taskUrl) ? true : undefined;
       const sourceDestinationId = await activeDestinationId(store);
       if (!sourceDestinationId || sourceDestinationId === targetDestinationId) {
         const tracker = await trackerForDestination(targetDestinationId, { localOnly: true });
         if (sourceDestinationId) {
           const current = (await tracker.getState()).active;
-          if (current && await timeOffTaskForDestination(sourceDestinationId, taskUrlOf(current))) billable = false;
+          if (current && await timeOffTaskForDestination(sourceDestinationId, taskUrlOf(current))) billable = true;
         }
         const result = await tracker.switchTask(taskUrl, message.taskTitle ?? message.issueTitle ?? '', message.description, {
-          background: true, billable, ...(nextBillable === false ? { nextBillable } : {}),
+          background: true, billable, ...(nextBillable === true ? { nextBillable } : {}),
         });
         if (result.pending) requestPendingSync();
         return { ...result, destinationId: targetDestinationId };
@@ -2137,13 +2137,13 @@ async function handle(message, sender) {
       const current = sourceState.active;
       if (!current) throw new Error('The active timer changed before this switch was accepted. Retry the action.');
       if (taskUrlOf(current) === taskUrl && !selectedDestinationId) return { stopped: null, active: { ...current, destinationId: sourceDestinationId }, pending: false, destinationId: sourceDestinationId };
-      if (await timeOffTaskForDestination(sourceDestinationId, taskUrlOf(current))) billable = false;
+      if (await timeOffTaskForDestination(sourceDestinationId, taskUrlOf(current))) billable = true;
       const changedAt = new Date();
       const source = sourceTracker.prepareQueuedStop(current, message.description, { endedAt: changedAt, billable });
       let nextId = createUlid(changedAt.getTime());
       if (nextId === current.id) nextId = createUlid(changedAt.getTime() + 1);
       const target = targetTracker.prepareQueuedStart(taskUrl, message.taskTitle ?? message.issueTitle ?? '', '', {
-        startedAt: changedAt, id: nextId, ...(nextBillable === false ? { billable: false } : {}),
+        startedAt: changedAt, id: nextId, ...(nextBillable === true ? { billable: true } : {}),
         blockedBy: { destinationId: sourceDestinationId, operationId: source.operation.id, operation: 'completeTimer' },
       });
       const accepted = await store.acceptCrossDestinationSwitch({
@@ -2165,7 +2165,7 @@ async function handle(message, sender) {
       const tracker = await trackerForDestination(destinationId, { localOnly: true });
       const active = (await tracker.getState()).active;
       const isTimeOff = active ? await timeOffTaskForDestination(destinationId, taskUrlOf(active)) : false;
-      const result = await tracker.stop(message.description, { background: true, billable: isTimeOff ? false : optionalBillable(message.billable) });
+      const result = await tracker.stop(message.description, { background: true, billable: isTimeOff ? true : optionalBillable(message.billable) });
       if (result.pending) requestPendingSync();
       return { ...result, destinationId };
     }

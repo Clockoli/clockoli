@@ -45,6 +45,6 @@ The notification queue is separate from pending time writes. A failed comment ne
 
 ## Reporting and billing
 
-Time off is **Planned** until its end timestamp and then becomes **Taken**. Only taken time off contributes to tracked-time totals; time off is never billable. Reports includes Work / Time off / Planned totals and the Time type filter. Exports include the time type, and Top tasks excludes time-off tasks from working-time rankings.
+Time off is **Planned** until its end timestamp and then becomes **Taken**. Both planned and taken time off contribute to report totals and are billable. An invoice includes time off in its selected date range at the selected client's rate, even when the time off task is not assigned to that client's project. Reports includes Work / Time off / Planned totals and the Time type filter. Exports include the time type, and Top tasks excludes time-off tasks from working-time rankings.
 
 Clockoli does not manage allowances, holiday policies, requests or approvals.
