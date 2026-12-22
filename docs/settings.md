@@ -22,6 +22,8 @@ Disconnecting affects this browser only. It does not delete GitHub data or chang
 
 Select **Add time repository** to connect another destination. Repository cards also show collaborator and invitation controls when you have the required permissions. Expand **Time off tasks** to see the shared time off task list. Repository administrators can search and select tasks as in Add time, paste a URL, or remove a task (up to 100), then save the list. These settings live on the repository's default branch, not in local browser preferences.
 
+Expand **Time off notifications** to enable or disable GitHub mentions about teammates' upcoming time off. Each participant controls their own preference; see [Time off](time-off.md#notifications).
+
 See [Time repositories](time-data-repository.md) and [Work as a team](teams.md).
 
 ## Interface width
