@@ -1,6 +1,6 @@
 # Time off
 
-Use **Time off** to plan days away and see when your teammates are available. The year calendar brings everyone's time off together, while your own plans remain saved as ordinary time entries in your GitHub time repositories.
+Use **Time off** to plan days away and see when teammates are absent. Your plans are saved as time entries in your GitHub repository.
 
 ![Clockoli Time off: annual team calendar with teammate avatars, year totals, daily details and upcoming plans](images/time-off.webp)
 
