@@ -1,50 +1,64 @@
 # Time off
 
-Open **Time off** to see when teammates are away, browse the whole year, and add or remove your own time off directly from the calendar.
+Use **Time off** to plan days away and see when teammates are absent. Your plans are saved as time entries in your GitHub repository.
 
-## Configure the team
+![Clockoli Time off: annual team calendar with teammate avatars, year totals, daily details and upcoming plans](images/time-off.webp)
 
-Under **Settings → Time repositories → Time off tasks**, an administrator can choose existing tracked tasks by title/URL or paste a task URL. Up to 100 URLs can be configured per repository. Other members can see the list, but only admins can change it. Shared settings are stored in .clockoli/time-off.json on the repository's default branch.
+[View the screenshot at full size](images/time-off.webp).
 
-Configuring a time off task also classifies its historical time entries as time off. Task URLs and descriptions are visible to anyone with repository read access, so avoid private medical or personal details.
+## Set up time off tasks
 
-## Year calendar and daily details
+Before anyone can plan time off, a **time repository administrator** must open **Settings → Time repositories → Time off tasks**, select an existing tracked task or paste its URL, and save. You can configure up to 100 task URLs in each repository. Other teammates can view these tasks but cannot change the shared list.
 
-The annual calendar shows **12 month rows**. Days with exactly one teammate away show their **GitHub avatar**; days with multiple absences show the number of distinct people away. All dates before today are strongly faded and subtly hatched, including days without any time off. Your own time off has a bright yellow outline. In the current year, today's day number and exact date have a matching high-contrast fill. The cell still shows the avatar or number of people away, and the normal selection and own-time-off indicators remain visible. Other dates retain their normal colors, including adjacent days and the same day number in other months. Small corner marks identify Saturdays and Sundays without changing the absence colors. Month names stay visible when the calendar is scrolled horizontally.
+Clockoli recognizes time entries for those URLs as time off, including older entries. Each connected time repository can use different task URLs. The calendar combines the repositories you can access.
 
-**Hover over a day** to see the list of teammates in the right panel instantly, including the weekday. **Clicking a day** also selects it for new time off and pins its details until the pointer leaves the calendar. When not inspecting the calendar or using the day details panel, the panel returns to today's date or the last explicitly clicked date. Moving the pointer into the details panel keeps the inspected date available for deletion. The right panel shows each person's small GitHub avatar, name, hours on the right, optional description, and a delete icon only for your own saved records. There are no separate Planned/Taken count headings or task titles in the day details.
+**Privacy:** Everyone with read access to a time repository can see time off dates, hours, task URLs and descriptions. Keep descriptions general; do not enter sensitive personal or medical details.
 
-Above the calendar, type a GitHub username to see autocomplete suggestions from the locally loaded time off records and connected account. Select a suggestion to show **only that user's time off** in the year grid and daily details; use the **×** control to show everyone again. Searching makes no GitHub API requests. The year totals at the top right show the number of **distinct days taken and planned** by the selected user, or **your own** days when nobody is selected. If a day has multiple entries, it counts once; a day with any unfinished time off is counted as planned. The time-repository filter also applies to these totals. The **My time off** toggle is checked when the calendar is filtered to your own entries; click it again to show everyone. Choosing another GitHub user switches off the toggle and displays that user's name next to the totals.
+## See who is away
 
-Navigate between years, filter by time repository, or choose **This year**. Successful year scans are cached locally in IndexedDB, and revisiting a year does not make another GitHub request. **Refresh** is the explicit way to fetch updated data. Caches are scoped to the account and configured time repositories; changing time off settings invalidates them. Incomplete remote reads show a warning and do not replace a complete cached year.
+The calendar has one row per month and columns for days 1–31:
 
-## Add time off
+- **One person away:** their GitHub avatar appears on that day. **Several people away:** a number shows how many distinct people are away.
+- **Your time off** has a yellow outline, even on days when other people are also away.
+- **Past dates** are faded. **Today** has a distinct highlight. Small corner marks show weekends.
 
-1. Click one or more dates in the annual calendar. Click a selected day again to remove it from the selection. You can also **Shift-click** a range of weekdays; weekends can be selected individually. The selection summary next to the Add and Delete buttons shows the number of selected days and their exact dates, combining consecutive dates into ranges without including skipped days. Choose **Clear selection** or press Escape outside a dialog to deselect all dates, including selections made in other years.
-2. **Add time off (N days)** counts only selected dates where **you do not already have time off**, including across your connected time repositories. Dates where you already have time off stay selected for possible deletion, but do not increase Add's count. If all selected dates already have your time off, Add stays disabled and its tooltip explains why.
-3. Click **Add time off** to open a short dialog containing **only eligible new dates**. Choose the **Time repository** and **Type** (configured time off task) when there is more than one option. Clockoli automatically selects the only available repository or task and hides its selector. Set **Hours per day** (8 by default) and an optional **Description**. The selected dates are shown for confirmation; there is no second calendar or manual start time.
-4. Save. Clockoli immediately queues the complete plan locally. Your teammates will see it after GitHub synchronization. Up to 50 days across a 500-day span can be saved together.
+Hover over a date to see who is away in the panel on the right, with their hours and any description. Select a date to keep its details visible while you move to the panel. You can remove your own entry there, but not another person's.
 
-Clockoli automatically chooses a free continuous interval, preferring 09:00 or the next available slot later that day. If neither fits, it uses the latest earlier start that fits within the same local day. It checks local time immediately and verifies against GitHub when syncing. If the requested hours cannot fit, it reports a conflict and avoids overlapping or partially saving the plan.
+Use **GitHub user** to find someone and show only their time off. Select **My time off** to see only yours; select it again to return to the team view. The **Taken** and **Planned** figures count distinct days for you, or for the selected GitHub user. Multiple entries on the same day count as one day.
 
-## Remove a day
+Use the year arrows or **This year** to navigate. If you have several connected repositories with time off tasks, you can filter by **Time repository**. Clockoli caches completed years locally, so choose **Refresh** when you want the latest changes from GitHub.
 
-Hover over or click a day with your own saved time off. In the right-hand details, use the **trash icon beside your entry**, then confirm. **Only that one entry is removed**, even if it belongs to a group spanning many days.
+## Plan your time off
 
-To remove several dates at once, select days in the year calendar. If one or more selected days contain your own saved time off, a **Delete time off (N days)** button appears alongside Add. The count is the number of selected dates with **your own** time off, not all selected dates or the number of underlying entries. Confirm to delete all your time off entries for those dates, including historical and future entries. Other dates in your time off groups and everyone else's time off remain untouched. You can delete a newly added time off entry **immediately**, even while its creation is still pending in the local queue. The calendar updates at once; dependent add/delete operations are replayed in order during background synchronization. If a GitHub conflict occurs, it remains visible for recovery rather than blocking your next action.
+1. **Select dates** in the calendar. Select a date again to deselect it. **Shift-click** a second date to add the weekdays in between; weekends can also be selected individually. The selection summary shows the dates you chose. Select **Clear selection** or press **Escape** outside a dialog to start over.
+2. Select **Add time off (N days)**. The count includes only new days: dates where you already have your own time off, even in another connected repository, are skipped. The button is disabled if there are no eligible dates.
+3. In the dialog, choose a **Time repository** and **Type** (the configured time off task), if more than one choice is available. Enter **Hours per day** (8 by default, from 0.25 to 24 in 15-minute steps) and optionally a **Description**.
+4. Check the displayed dates and select **Add time off**. The plan appears immediately in your calendar and **My upcoming time off**. Clockoli saves it in your browser first, then synchronizes with GitHub in the background. Teammates see the change after synchronization.
 
-For each repository, the batch is queued locally and saved in **one guarded atomic GitHub commit**, checking the exact task, group ID and timestamps of every targeted entry. If your selection includes multiple repositories, each repository gets its own atomic operation; a failure in one is reported instead of hiding partial success. The **My upcoming time off** list shows compact date ranges and hours, omitting repeated month names and the current year when unambiguous (for example, Dec 3–4, 7–11, 14–16). Nonconsecutive dates remain separate and ranges across years retain their year labels. Click a plan to highlight its dates in the calendar without selecting them for adding or deleting time off; click again or press Escape to clear the preview. There is no separate Past time off list or editing flow.
+You can add up to **50 days** within a **500-day span** at once. Clockoli finds a free time slot for each selected day, starting at 09:00 when possible, without overlapping existing time entries. If it cannot fit the requested hours, it reports the problem instead of saving only part of the plan.
 
-## Notifications through GitHub
+## Cancel or change time off
 
-In **Settings → Time repositories → Time off notifications**, each participant can choose whether to receive notifications when teammates plan, change or cancel upcoming time off. This preference is enabled by default, including for existing participants, and saved in `.clockoli/preferences.json` in the user's own personal branch. No repository administrator approval or extra GitHub App permissions are needed. A restored branch owned by another GitHub account cannot change that owner's preference or send on their behalf.
+To remove **one entry**, hover over or select its date, then use the **trash icon** beside your entry in the daily details and confirm. If that entry was part of a longer plan, the other dates are kept.
 
-After a time off calendar operation or a change to upcoming time off through Activity is successfully committed, Clockoli publishes one comment on that commit, mentioning the opted-in teammates in the same repository (excluding the author). It uses verified personal branch identities and current repository access, excluding former teammates even if their storage branch remains. Notifications contain the affected dates, days and hours, but never the private description. Historical changes and changes that do not affect availability are not announced. GitHub determines whether the mention is delivered by email, in its Inbox or through its mobile app. Disabling the Clockoli preference stops explicit mentions; it does not change independent GitHub watch or subscription settings.
+To remove **several days**, select their dates in the calendar and choose **Delete time off (N days)**, then confirm. The button counts only selected days containing your own time off. It can remove past or future entries; other teammates' entries and unselected dates are not affected.
 
-The notification queue is separate from pending time writes. A failed comment never rolls back saved time off. Each local repository queue delivers changes in commit order; a retry of an older notification cannot overtake a later correction or cancellation. Rejected or abandoned unpublished commit candidates are removed without announcing changes that were never saved. Queues in other repositories are independent. Clockoli checks for an operation marker before posting and records the attempt durably; after an ambiguous response it checks for the existing comment rather than blindly posting again. This avoids duplicates in normal retries but can leave a notification undelivered if GitHub cannot confirm the outcome. GitHub does not offer a global idempotency key for commit comments, so exactly-once delivery across independently restored copies is not guaranteed. Delivery errors can be checked in the notification settings. No issues, actions, or separate server are required.
+To **change dates or hours**, delete the affected entries and add a replacement plan. There is no separate edit dialog or approval flow.
 
-## Reporting and billing
+**My upcoming time off** lists your future plans as compact date ranges and total hours. Select a plan to highlight its dates in the calendar; this is a preview, not a selection for adding or deleting. Select it again or press **Escape** to clear the preview.
 
-Time off is **Planned** until its end timestamp and then becomes **Taken**. Both planned and taken time off contribute to report totals and are billable. An invoice includes time off in its selected date range at the selected client's rate, even when the time off task is not assigned to that client's project. Reports includes Work / Time off / Planned totals and the Time type filter. Exports include the time type, and Top tasks excludes time-off tasks from working-time rankings.
+You do not need to wait for GitHub synchronization to remove newly added time off. Clockoli updates the local calendar immediately and synchronizes the changes in order.
 
-Clockoli does not manage allowances, holiday policies, requests or approvals.
+## Notifications
+
+Open **Settings → Time repositories → Time off notifications** to choose whether Clockoli should mention you when teammates plan, change or cancel upcoming time off. This preference is **on by default** for each participant, and each person can turn it off independently.
+
+After a relevant change is committed to GitHub, Clockoli adds a comment to the commit mentioning eligible teammates who opted in. It includes the changed dates and hours, **not the description**. GitHub controls whether the mention appears in your Inbox, email or mobile notifications. Historical changes are not announced. If sending a comment fails, the saved time off is not rolled back.
+
+## Reports, billing and synchronization
+
+Time off is **Planned** until its recorded end time and **Taken** afterward. Both count in report totals and are **billable** at the applicable client rate, including when the time off task is not part of that client's project. Use **Reports → Time type** to separate work from time off. See [Reports](reports.md) and [Invoicing](invoicing.md).
+
+Changes are kept locally while offline or waiting to sync. If a GitHub change conflicts with another edit, review the issue in **Activity → Review sync issues**. A cached team calendar may be out of date until you choose **Refresh**. See [Sync and offline work](sync.md).
+
+Clockoli helps you track availability; it does **not** manage holiday allowances, leave requests, approvals or company policies.
