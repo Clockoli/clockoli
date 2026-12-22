@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.2.0] - 2026-12-22
+
+### Release Summary
+
+Plan and track team time off directly in Clockoli, with a year-at-a-glance calendar, team availability, and GitHub notifications. This release also adds encrypted full local backups and improves time-sync recovery, task merging, and Settings reliability.
+
+### Team Time Off
+
+- Configure time-off task URLs for a shared time repository and see planned and taken days in an annual team calendar.
+- Filter the calendar by GitHub user or repository, inspect teammates' time off by day, and view personal taken/planned day totals.
+- Add time off for selected dates or weekday ranges, with hours per day and an optional description. Remove individual days or selected dates without affecting teammates' entries.
+- Queue time-off changes locally, synchronize grouped changes atomically per repository, and keep conflicts recoverable.
+- Optionally receive GitHub mentions when teammates plan, change, or cancel future time off. Notifications are enabled by default and can be turned off per user.
+- Include time off in Reports, exports, and invoices according to the existing time-type and rate settings.
+
+### Backup, Restore, and Settings
+
+- Export and restore a password-encrypted full backup of local extension data, including pending work; retain the existing credential-free settings backup option.
+- Support restoring another user's storage with the current authorized GitHub account after verifying access.
+- Add **Clear cache** without disconnecting GitHub or discarding pending changes.
+- Fix **Reset to defaults** after backup restoration and improve the **All time** task-merging loader.
+
+### Synchronization and Stability
+
+- Show actionable recovery choices for conflicting pending time changes and overlapping timers, preserving unrelated queued work.
+- Recover interrupted Stops and already-saved timer completions without duplicating records or overwriting newer work.
+- Fix false overlap errors when resizing the running timer and improve historical task-merge performance.
+
 ## [1.1.0] - 2026-11-17
 
 ### 📋 Release Summary
