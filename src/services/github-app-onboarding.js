@@ -242,7 +242,7 @@ async function validateExistingFiles(github, entries) {
   }
 }
 
-function inspectionResult(repository, state, { storageLogin = '', errorCode = '' } = {}) {
+function inspectionResult(repository, state, { storageLogin = '', errorCode = '', stage = '', httpStatus } = {}) {
   const ownership = repository.ownerType === 'User' ? 'personal'
     : repository.ownerType === 'Organization' ? 'organization' : 'unknown';
   const canInitialize = ['empty', 'uninitialized'].includes(state)
@@ -257,7 +257,8 @@ function inspectionResult(repository, state, { storageLogin = '', errorCode = ''
     canJoin: state === 'initialized_joinable',
     canInitialize,
     eligible: state === 'initialized_member' || state === 'initialized_joinable' || canInitialize,
-    ...(errorCode ? { inspectionError: errorCode } : {}),
+    ...(errorCode ? { inspectionError: errorCode, inspectionStage: stage } : {}),
+    ...(Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599 ? { inspectionHttpStatus: httpStatus } : {}),
   };
 }
 
@@ -266,17 +267,19 @@ export class RepositoryInspectionService {
 
   async inspect(user, repository) {
     if (!Number.isSafeInteger(user?.id) || user.id <= 0 || !validLogin(user?.login)) {
-      return inspectionResult(repository, 'unavailable', { errorCode: 'invalid_github_response' });
+      return inspectionResult(repository, 'unavailable', { errorCode: 'invalid_github_response', stage: 'user_identity' });
     }
     if (repository.appPermissions?.contents !== 'write' || !['User', 'Organization'].includes(repository.ownerType)) {
-      return inspectionResult(repository, 'unavailable', { errorCode: repository.reasons?.[0] || 'repository_unavailable' });
+      return inspectionResult(repository, 'unavailable', { errorCode: repository.reasons?.[0] || 'repository_unavailable', stage: 'app_grant' });
     }
+    let stage = 'repository_metadata';
+    let inspectedRepository = repository;
     try {
       const fresh = await this.github.validateRepository();
       if (fresh?.id !== repository.repoId) {
-        return inspectionResult(repository, 'unavailable', { errorCode: 'repository_identity_changed' });
+        return inspectionResult(repository, 'unavailable', { errorCode: 'repository_identity_changed', stage });
       }
-      const inspectedRepository = {
+      inspectedRepository = {
         ...repository,
         ownerType: String(fresh.owner?.type || ''),
         private: fresh.private === true && (!fresh.visibility || fresh.visibility === 'private'),
@@ -288,9 +291,10 @@ export class RepositoryInspectionService {
       const reasons = repositoryReasons(fresh, true);
       const blockingReason = reasons.find(reason => reason !== 'initialized_default_branch_required');
       if (blockingReason || !['User', 'Organization'].includes(inspectedRepository.ownerType)) {
-        return inspectionResult(inspectedRepository, 'unavailable', { errorCode: blockingReason || 'repository_unavailable' });
+        return inspectionResult(inspectedRepository, 'unavailable', { errorCode: blockingReason || 'repository_unavailable', stage });
       }
       if (!inspectedRepository.defaultBranch) return inspectionResult(inspectedRepository, 'empty');
+      stage = 'repository_marker';
       let file = null;
       try { file = await this.github.getText(MARKER_PATH); }
       catch (error) { if (!isNotFound(error)) throw error; }
@@ -299,19 +303,28 @@ export class RepositoryInspectionService {
         const storageLogin = marker.users[String(user.id)] || '';
         return inspectionResult(inspectedRepository, storageLogin ? 'initialized_member' : 'initialized_joinable', { storageLogin });
       }
+      stage = 'repository_tree';
       const entries = this.github.listRepositoryEntries
         ? await this.github.listRepositoryEntries()
         : await this.github.listRepositoryFiles();
+      stage = 'existing_storage';
       await validateExistingFiles(this.github, entries);
       return inspectionResult(inspectedRepository, 'uninitialized');
     } catch (error) {
+      // validateRepository can reject metadata locally even after a successful API response.
+      // Do not report those synthetic status values as HTTP failures from GitHub.
+      const httpStatus = ['private_required', 'user_write_required', 'repository_unavailable'].includes(error?.code)
+        ? undefined : error?.status;
       if (['incompatible_storage_format', 'storage_layout_budget'].includes(error?.code)) {
-        return inspectionResult(repository, 'incompatible', { errorCode: error.code });
+        return inspectionResult(inspectedRepository, 'incompatible', { errorCode: error.code, stage });
       }
       const errorCode = isNotFound(error) ? 'repository_access_required'
-        : ['authentication', 'permission', 'org_approval_required', 'rate_limit', 'private_required', 'user_write_required', 'repository_unavailable', 'invalid_github_response'].includes(error?.code)
+        : ['authentication', 'permission', 'org_approval_required', 'rate_limit', 'private_required', 'user_write_required',
+          'repository_unavailable', 'invalid_github_response', 'network_error', 'network_timeout', 'auth_expired',
+          'authentication_failed', 'invalid_auth_response', 'auth_required', 'auth_superseded', 'github_api_error', 'conflict', 'validation',
+          'inline_content_unavailable'].includes(error?.code)
           ? error.code : 'repository_unavailable';
-      return inspectionResult(repository, 'unavailable', { errorCode });
+      return inspectionResult(inspectedRepository, 'unavailable', { errorCode, stage, httpStatus });
     }
   }
 }

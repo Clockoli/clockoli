@@ -43,6 +43,8 @@ The first connected repository becomes your default. Adding others does not chan
 
 Check the exact owner/name, your GitHub permissions, the App grant, private visibility, and branch rules. An unavailable private repository may simply be hidden by GitHub's permissions.
 
+After a failed **Check**, select **Copy diagnostics** and include the copied text when reporting a problem. It contains the Clockoli version, reported permissions, check stage, error code and HTTP status (when available), not repository or account names, credentials or stored records. If the access dialog opens, close it first to reach the button.
+
 Clockoli does not replace an unavailable target with a different repository or adopt a branch with unknown ownership. If it reports incompatible existing files, inspect them rather than deleting them to bypass validation.
 
 For team setup and invitations, see [Work as a team](teams.md).
