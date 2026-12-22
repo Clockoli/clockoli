@@ -519,6 +519,8 @@ function renderInspector() {
       if (entry.description) copy.append(make('p', 'time-off-person-note', entry.description));
       const actions = make('div', 'time-off-person-actions');
       actions.append(make('span', 'time-off-person-hours', duration(entry.durationSeconds)));
+      if (entry.metadata?.billable === false) actions.append(make('span', 'time-off-person-billing', 'Non-billable'));
+
       const ownEntry = state.myEntriesByKey.get(entry.destinationId + '\\u0000' + entry.id);
       if (ownEntry) {
         const remove = deleteIconAction('Delete my time off on ' + dateLabel(entry.entryDate),
@@ -757,6 +759,7 @@ function openForm() {
   fillTaskOptions();
   $('edit-hours').value = '8';
   $('edit-description').value = '';
+  $('edit-non-billable').checked = false;
   $('chosen-time-off-dates').textContent = dates.length + (dates.length === 1 ? ' day · ' : ' days · ')
     + compactDateRanges(dates, { alwaysYear: true });
   setFormError('');
@@ -792,6 +795,7 @@ async function saveForm(event) {
     const result = await send({
       type: 'SAVE_TIME_OFF', destinationId, taskUrl,
       taskTitle: taskName(taskUrl), description: $('edit-description').value.trim(),
+      billable: !$('edit-non-billable').checked,
       groupId: null, timezone: null, previous: [], days,
     });
     // A read that started before this acceptance cannot replace it.

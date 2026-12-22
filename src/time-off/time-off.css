@@ -142,6 +142,7 @@ html,body{min-width:320px;min-height:100%;margin:0;background:var(--bgColor-defa
 .time-off-person-name{font-size:14px;line-height:20px;overflow-wrap:anywhere}
 .time-off-person-actions{display:flex;align-items:center;gap:4px;flex:none}
 .time-off-person-hours{font-size:14px;line-height:20px;font-weight:600;white-space:nowrap}
+.time-off-person-billing{font-size:11px;color:var(--fgColor-muted,#59636e);white-space:nowrap}
 .time-off-group-list{display:grid;gap:8px;margin-top:8px;max-height:340px;overflow:auto}
 .time-off-card{box-sizing:border-box;display:flex;align-items:baseline;justify-content:space-between;gap:4px 10px;flex-wrap:wrap;width:100%;padding:8px 10px;border:1px solid var(--borderColor-muted,#d8dee4);border-radius:6px;background:var(--bgColor-default,#fff);text-align:left;cursor:pointer;font:inherit;color:var(--fgColor-default,#1f2328)}
 .time-off-card-date{flex:1 1 110px;min-width:0;font-size:14px;font-weight:600;line-height:19px;overflow-wrap:anywhere}
@@ -178,6 +179,8 @@ html,body{min-width:320px;min-height:100%;margin:0;background:var(--bgColor-defa
 #time-off-dialog select,#time-off-dialog input,#time-off-dialog textarea{box-sizing:border-box;width:100%;min-height:32px;padding:5px 8px;border:1px solid var(--control-borderColor-rest,var(--borderColor-default,#d1d9e0));border-radius:6px;background:var(--control-bgColor-rest,var(--bgColor-default,#fff));color:var(--control-fgColor-rest,var(--fgColor-default,#1f2328));font:400 14px/20px var(--fontStack-sansSerif,system-ui,sans-serif)}
 #time-off-dialog textarea{min-height:56px;resize:vertical}
 #chosen-time-off-dates{font-size:14px;color:var(--fgColor-muted,#59636e)}
+#time-off-dialog .time-off-non-billable{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:13px;font-weight:400}
+#time-off-dialog .time-off-non-billable input{width:16px;height:16px;min-height:16px;padding:0;flex:none;accent-color:var(--fgColor-accent,#0969da)}
 @media(max-width:1050px){
   .time-off-layout{grid-template-columns:minmax(0,1fr)}
   .time-off-inspector{position:static;max-height:none;overflow:visible;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
