@@ -32,7 +32,7 @@ Use the year arrows or **This year** to navigate. If you have several connected 
 
 1. **Select dates** in the calendar. Select a date again to deselect it. **Shift-click** a second date to add the weekdays in between; weekends can also be selected individually. The selection summary shows the dates you chose. Select **Clear selection** or press **Escape** outside a dialog to start over.
 2. Select **Add time off (N days)**. The count includes only new days: dates where you already have your own time off, even in another connected repository, are skipped. The button is disabled if there are no eligible dates.
-3. In the dialog, choose a **Time repository** and **Type** (the configured time off task), if more than one choice is available. Enter **Hours per day** (8 by default, from 0.25 to 24 in 15-minute steps) and optionally a **Description**.
+3. In the dialog, choose a **Time repository** and **Type** (the configured time off task), if more than one choice is available. Enter **Hours per day** (8 by default, from 0.25 to 24 in 15-minute steps), optionally a **Description**, and check **Non-billable** if the days should not be charged to clients. Time off is billable by default.
 4. Check the displayed dates and select **Add time off**. The plan appears immediately in your calendar and **My upcoming time off**. Clockoli saves it in your browser first, then synchronizes with GitHub in the background. Teammates see the change after synchronization.
 
 You can add up to **50 days** within a **500-day span** at once. Clockoli finds a free time slot for each selected day, starting at 09:00 when possible, without overlapping existing time entries. If it cannot fit the requested hours, it reports the problem instead of saving only part of the plan.
@@ -43,7 +43,7 @@ To remove **one entry**, hover over or select its date, then use the **trash ico
 
 To remove **several days**, select their dates in the calendar and choose **Delete time off (N days)**, then confirm. The button counts only selected days containing your own time off. It can remove past or future entries; other teammates' entries and unselected dates are not affected.
 
-To **change dates or hours**, delete the affected entries and add a replacement plan. There is no separate edit dialog or approval flow.
+To **change dates or hours**, delete the affected entries and add a replacement plan. To change only the **Non-billable** status of an existing time off entry, use its entry in **Activity → List** or **Edit time**. There is no separate time off edit dialog or approval flow.
 
 **My upcoming time off** lists your future plans as compact date ranges and total hours. Select a plan to highlight its dates in the calendar; this is a preview, not a selection for adding or deleting. Select it again or press **Escape** to clear the preview.
 
@@ -57,7 +57,7 @@ After a relevant change is committed to GitHub, Clockoli adds a comment to the c
 
 ## Reports, billing and synchronization
 
-Time off is **Planned** until its recorded end time and **Taken** afterward. Both count in report totals and are **billable** at the applicable client rate, including when the time off task is not part of that client's project. Use **Reports → Time type** to separate work from time off. See [Reports](reports.md) and [Invoicing](invoicing.md).
+Time off is **Planned** until its recorded end time and **Taken** afterward. Both count in tracked hours and days. Time off is **billable by default** at the applicable client rate, including when the time off task is not part of that client's project. **Non-billable** time off still appears in the calendar and reports, but adds no invoice charges. Use **Reports → Time type** to separate work from time off. See [Reports](reports.md) and [Invoicing](invoicing.md).
 
 Changes are kept locally while offline or waiting to sync. If a GitHub change conflicts with another edit, review the issue in **Activity → Review sync issues**. A cached team calendar may be out of date until you choose **Refresh**. See [Sync and offline work](sync.md).
 
