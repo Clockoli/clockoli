@@ -67,7 +67,7 @@ List groups the selected week's entries by date and offers direct time editing, 
 
 ![Activity List with dated time entries and search](images/activity-list.png)
 
-Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. Entries on configured time off tasks show a **Time off** badge (or **Planned time off** until their end time) and are billable in reports. Use [Time off](time-off.md) to remove selected dates or add a replacement plan. Taken time off hours are shown separately in the weekly summary.
+Entries marked **Non-billable** show a label beside their duration and a subtle highlight in List. In Timeline and Calendar, non-billable work and time off have diagonal stripes and a **Non-billable** badge (**NB** on narrow blocks). Entries on configured time off tasks show a **Time off** badge (or **Planned time off** until their end time) in List and are billable by default. Use [Time off](time-off.md) to remove selected dates or add a replacement plan. Taken time off hours are shown separately in the weekly summary.
 
 Edit an entry's Start or End directly, then select **Save time**. You can also edit its URL, title, description, and Non-billable status or select **Delete**. Some changes to adjacent entries are linked; see [Correct times inline](editing-time.md#correct-times-inline).
 
