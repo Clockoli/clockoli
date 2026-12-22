@@ -144,6 +144,7 @@ Clockoli has no per-seat fees or paid team plans. Everyone who tracks time needs
 
 - Teammates track into the same private repository, each on a personal branch, and Reports reads them as one view.
 - If you administer a time repository, invite teammates to it from Settings.
+- [Plan time off](docs/time-off.md) on a shared year calendar, see who is away, and notify teammates through GitHub.
 - Import Clockify history with the optional [Clockify add-on](docs/add-ons.md), with a preview and explicit mapping of Clockify users to GitHub users.
 
 The [documentation](docs/README.md) describes every behavior in detail, grouped by topic.
@@ -185,6 +186,7 @@ The [documentation index](docs/README.md) groups every guide by topic. Common st
 - [Getting started](docs/getting-started.md)
 - [Track a task](docs/tracking.md)
 - [Add and edit time](docs/editing-time.md)
+- [Time off](docs/time-off.md)
 - [Reports](docs/reports.md) and [Invoicing](docs/invoicing.md)
 - [Work as a team](docs/teams.md)
 - [Data, privacy, and security](docs/data-and-privacy.md)
