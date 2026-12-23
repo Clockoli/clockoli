@@ -44,7 +44,3 @@ export async function setPersonalTimeBridgeHandle(handle) {
 export async function deletePersonalTimeBridgeHandle() {
   await operation('readwrite', store => store.delete(KEY));
 }
-
-export function supportsPersonalTimeBridge() {
-  return globalThis.isSecureContext && typeof globalThis.showDirectoryPicker === 'function' && Boolean(globalThis.indexedDB);
-}

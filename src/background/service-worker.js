@@ -1447,6 +1447,7 @@ async function replaceFullLocalData(operation) {
   // before replacing storage. The transition ends when the transaction ends,
   // not when an extension page happens to restart this worker.
   globalThis.clockoliLocalDataTransitioning = true;
+  globalThis.clockoliLocalDataEpoch = (globalThis.clockoliLocalDataEpoch ?? 0) + 1;
   const brokers = [currentCredentialProvider, pendingCredentialProvider];
   try {
     // Read-only GitHub requests can refresh credentials outside the mutation
@@ -2949,11 +2950,20 @@ function ensurePersonalTimeBridgeAlarm() {
 }
 let personalTimeBridgeRun = null;
 function servicePersonalTimeBridgeAlarm() {
-  if (!personalTimeBridgeRun) personalTimeBridgeRun = servicePersonalTimeBridge({
-    getHandle: getPersonalTimeBridgeHandle, store, githubForConfig,
-    readSnapshot: readPersonalTimeSnapshot, writeTransport: writePersonalTimeTransport,
-    commitMarker: publish => acceptanceExecutor.run(() => executor.run(publish)),
-  }).finally(() => { personalTimeBridgeRun = null; });
+  if (globalThis.clockoliLocalDataTransitioning) return Promise.resolve();
+  if (!personalTimeBridgeRun) {
+    const epoch = globalThis.clockoliLocalDataEpoch;
+    personalTimeBridgeRun = servicePersonalTimeBridge({
+      getHandle: getPersonalTimeBridgeHandle, store, githubForConfig,
+      readSnapshot: readPersonalTimeSnapshot, writeTransport: writePersonalTimeTransport,
+      commitMarker: publish => acceptanceExecutor.run(() => executor.run(() => {
+        if (epoch !== globalThis.clockoliLocalDataEpoch || globalThis.clockoliLocalDataTransitioning) {
+          throw new Error('Clockoli local data changed during bridge capture');
+        }
+        return publish();
+      })),
+    }).finally(() => { personalTimeBridgeRun = null; });
+  }
   return personalTimeBridgeRun;
 }
 chrome.runtime.onInstalled.addListener(details => {

@@ -466,11 +466,7 @@ export class ChromeStore {
   }
 
   async resetFullLocalData() {
-    await this.backend.replaceAllEntries([], {
-      readKeys: [TRACKING_REVISION, 'dataVersion'],
-      prepare: (_, current) => current.dataVersion === 5 || current[TRACKING_REVISION] !== undefined
-        ? [[TRACKING_REVISION, nextTrackingRevision(current[TRACKING_REVISION])]] : [],
-    });
+    await this.backend.replaceAllEntries([]);
     await this.resetDerivedData?.();
   }
 
