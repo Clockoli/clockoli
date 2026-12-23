@@ -265,11 +265,13 @@ that repository. It can open historical results and pick up new Git commits
 while the CLI or the computer running it is offline. The Git view requires
 no local folder permission.
 
-Filter by agent, model, task and reporting period. In Activity, the daily
-header includes confirmed AI execution outside human entries. Each human
-entry shows only its own human duration and overlapping AI execution for
-the same task. The 6 px strip marks the execution intervals and the task
-details show totals for their stated reporting period.
+Task Explorer plots a point for each GitHub task and lets you compare selected
+tasks over the same period. Choose axes such as human turns, native tokens or
+estimated API cost. The model filter keeps the complete resources for matching
+tasks. Activity keeps per-entry AI overlap, the daily AI totals and execution
+strips. Its task details summarize the selected period and offer an expandable
+model breakdown. API-equivalent estimates use the public OpenRouter catalog
+after granting the existing optional browser permission.
 
 AI Record v1 stores confirmed task relationships and measured resources.
 Unavailable measurements appear as unknown. Parallel execution can exceed

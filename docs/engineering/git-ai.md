@@ -18,12 +18,12 @@ completion, while the calendar strip and AI elapsed time use confirmed
 intervals clipped to the display range. Human time and billing use their
 existing records and calculations.
 
-Agent and model filters are available in the existing day and task details.
+Activity task details provide an expandable model breakdown. The personal Task Explorer filter keeps full resources for each matching task.
 The extension displays the exact validated model identifier present in the
 record. Unknown and mixed measurement models keep their own buckets. A shared
 session counter appears once in the relevant totals without allocation to a
 request; a model label on a usage row alone cannot identify the model for an
-execution interval.
+execution interval. See [Personal AI Analytics](ai-analytics.md) for coverage and cost semantics.
 
 The legacy bridge implementation remains available for rollback. The normal
 analytics reader has no bridge fallback. To roll back an unpacked deployment,

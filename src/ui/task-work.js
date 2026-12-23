@@ -1,7 +1,11 @@
 import { taskPeriodRange } from '../domain/tasks.js';
 import { exactSum, filterWork, inRange, intervalOf, measured, summarize } from '../domain/ai-work.js';
-import { metricDefinitions, taskKey } from '../domain/ai-analytics.js';
+import { metricDefinitions } from '../domain/ai-analytics.js';
 import { dayKey } from '../domain/ai-analytics-dates.js';
+import { resourceProfile, taskIdentity } from '../domain/task-explorer.js';
+import { pricingOrigin } from '../domain/ai-pricing.js';
+import { formatCost, pricingNote, externalLink } from '../analytics/components.js';
+import { modelBreakdown } from '../analytics/views.js';
 export { filterWork, inRange, summarize } from '../domain/ai-work.js';
 
 const agents = { hermes: 'Hermes', codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode' };
@@ -61,9 +65,77 @@ function timingSource(row) {
   return row.agent === 'hermes' && row.duration != null ? 'Worker · measured' : '';
 }
 
+function showGitDetails(data, { task, day, rows, human, interval, entry }) {
+  document.querySelector('dialog.task-work')?.close();
+  const dialog = node('dialog','task-work work-profile');
+  dialog.setAttribute('aria-labelledby','work-name');
+  const target = data.tasks[task];
+  const label = node('h2','',target?.title || target?.url || date(day) + ' · All tracked tasks');
+  label.id = 'work-name';
+  const note = day == null ? taskPeriod(data) : 'Daily totals · ' + date(day);
+  dialog.append(action('work-close','×','Close details',()=>dialog.close()),label,node('p','work-period',note));
+  if (entry) dialog.append(node('p','work-selection',entry));
+  if (interval) {
+    const span = intervalOf(interval);
+    const stamp = date(interval.end) + ' · ' + (span ? clock(span[0]) + ' – ' + clock(span[1]) : clock(interval.end));
+    dialog.append(node('p','work-selection',stamp + ' · ' + agentName(interval.agent) + ' · ' + modelName(interval)));
+  }
+  const content=node('div','profile-content');
+  const priceInfo=node('div','work-foot profile-pricing');
+  const identity=taskIdentity(target?.url);
+  const link = new URL('../analytics/analytics.html', import.meta.url);
+  const from=day??data.from, end=day==null? Math.max(from,periodEnd(data)-1):day;
+  const route = new URLSearchParams({from:dayKey(new Date(from)),to:dayKey(new Date(end)),basis:'local'});
+  if (identity) route.set('task',identity.url);
+  link.hash=route.toString();
+  const analytics=node('a','work-analytics','Explore this period in AI Analytics');
+  analytics.href=link.href;
+  dialog.append(content,analytics,priceInfo);
+  const incomplete = Boolean(data.stale || data.unavailable);
+  function render(prices) {
+    if (!dialog.open) return;
+    const wasOpen=content.querySelector('details')?.open;
+    const profile = resourceProfile(rows,human,prices?.catalog,incomplete);
+    const metrics=node('dl','profile-metrics');
+    const values=[
+      ['Human tracked',duration(human),false],
+      ['AI execution',duration(profile.execution),profile.partialTime && profile.execution!=null],
+      ['Human turns',number(profile.turns),profile.incompleteTurns && profile.turns!=null],
+      ['Native tokens',number(profile.tokens),profile.partialTokens && profile.tokens!=null],
+      ['Est. API cost',formatCost(profile.cost),false],
+    ];
+    for (const [caption,value,partial] of values) {
+      const wrapper=node('div','');
+      wrapper.append(node('dt','',caption),node('dd','',value+(partial?' *':'')));
+      if (caption==='Est. API cost') wrapper.title=pricingNote(profile.cost);
+      metrics.append(wrapper);
+    }
+    const breakdown=modelBreakdown(profile); breakdown.open=Boolean(wasOpen);
+    content.replaceChildren(metrics,breakdown);
+    if (values.some(value=>value[2])) content.append(node('p','work-foot','* Includes known measurements. Some activity is missing.'));
+    if (incomplete) content.append(node('p','work-foot','Some Git data could not be refreshed.'));
+    if (profile.shared) content.append(node('p','work-foot','Shared work appears in each linked task and counts once in daily totals.'));
+    if (prices?.asOf) {
+      priceInfo.replaceChildren(externalLink('OpenRouter pricing','https://openrouter.ai/api/v1/models'),
+        document.createTextNode(' · '+localStamp(prices.asOf)+(prices.status==='stale'?' (cached)':'')+'. Approximate API-equivalent cost. This is not your actual subscription expense.'));
+    } else if (prices?.status==='disabled') {
+      priceInfo.replaceChildren(action('work-open','Enable cost estimates','Enable cost estimates',async()=>{
+        try { if(await chrome.permissions.request({origins:[pricingOrigin]})) await loadPrices(); } catch { /* No changes on denial. */ }
+      }));
+    } else priceInfo.textContent=prices?.status==='unavailable'?'OpenRouter pricing is temporarily unavailable.':'';
+  }
+  async function loadPrices() {
+    try { render((await chrome.runtime.sendMessage({type:'GET_AI_PRICING'}))?.data); }
+    catch { /* Git measurements remain available. */ }
+  }
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  document.body.append(dialog);dialog.showModal();
+  render();void loadPrices();
+}
+
 function showDetails(data, { task, day, rows, human, interval, entry, agent = '', model = '', allRows = rows }) {
+  if (data.source === 'git') return showGitDetails(data, { task, day, rows: allRows, human, interval, entry });
   rows = filterWork(allRows, agent, model);
-  const modern = data.source === 'git';
   document.querySelector('dialog.task-work')?.close();
   const dialog = node('dialog', 'task-work');
   dialog.setAttribute('aria-labelledby', 'work-name');
@@ -87,33 +159,6 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
       interval.tokens == null ? '' : number(interval.tokens) + ' tokens'].filter(Boolean).join('  ·  ')));
   }
   dialog.append(node('p', 'work-period', day != null ? 'Daily totals' : taskPeriod(data)));
-  if (modern && allRows.length) {
-    const filters = node('div', 'work-filters');
-    const control = (label, choices, selected, update) => {
-      const wrapper = node('label', '', label);
-      const select = node('select', '');
-      for (const [value, label] of choices) {
-        const option = node('option', '', label);
-        option.value = value;
-        select.append(option);
-      }
-      select.value = selected;
-      select.addEventListener('change', () => update(select.value));
-      wrapper.append(select);
-      filters.append(wrapper);
-    };
-    const redraw = (nextAgent, nextModel, field) => {
-      showDetails(data, { task, day, rows, allRows, human, interval, entry, agent: nextAgent, model: nextModel });
-      document.querySelectorAll('dialog.task-work[open] select')[field]?.focus();
-    };
-    control('Agent', [['', 'All agents'], ...[...new Set(allRows.map(r => r.agent))].sort().map(a => [a, agentName(a)])],
-      agent, next => redraw(next, model, 0));
-    const available = allRows.filter(row => row.kind !== 'request' || row.point);
-    const models = [...new Set(available.map(row => row.mixed ? ':mixed' : row.model ?? ':unknown'))].sort();
-    control('Model', [['', 'All models'], ...models.map(m => [m, m === ':unknown' ? 'Unknown' : m === ':mixed' ? 'Multiple models' : m])],
-      model, next => redraw(agent, next, 1));
-    dialog.append(filters);
-  }
   const metrics = node('div', 'work-metrics');
   const humanLabel = day != null ? 'Human' : 'Human (completed)';
   for (const [label, value] of [[humanLabel, duration(human)], ['AI execution', duration(stats.duration)], ['AI elapsed', duration(stats.elapsed)]]) {
@@ -123,29 +168,13 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
     metrics.append(cell);
   }
   dialog.append(metrics);
-  let lineTarget = dialog;
   function line(label, value, strong = false) {
     const el = node('div', strong ? 'work-line work-total' : 'work-line');
     el.append(node('span', '', label), node('span', '', value));
-    lineTarget.append(el);
+    dialog.append(el);
   }
   line('Measured tokens', number(stats.tokens), true);
   line('AI requests', String(stats.requests));
-  if (modern) {
-    const analytics = node('a', 'work-analytics', 'View AI analytics');
-    const url = new URL('../analytics/analytics.html', import.meta.url);
-    const from = day ?? data.from, end = day == null ? Math.max(from, periodEnd(data) - 1) : day;
-    const route = new URLSearchParams({ from: dayKey(new Date(from)), to: dayKey(new Date(end)), basis: 'local' });
-    if (task != null) {
-      route.set('view', 'tasks');
-      route.set('detail', taskKey(data.tasks[task]));
-    }
-    if (agent) route.set('agent', agent);
-    if (model) route.set('model', model);
-    url.hash = route.toString();
-    analytics.href = url.href;
-    dialog.append(analytics);
-  }
   const aggregateOnly = rows.filter(r => r.kind === 'operation' && !r.interval && r.duration != null);
   if (aggregateOnly.length) line('Execution without timestamps', duration(exactSum(aggregateOnly, 'duration')));
   if (task != null && stats.elapsed != null && data.tasks[task].humanAvailable !== false) {
@@ -153,49 +182,30 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
   }
   const derived = rows.filter(r => r.basis?.startsWith('derived-') || r.basis === 'event-turn');
   if (derived.length) {
-    line('Derived time included in execution', duration(modern ? exactSum(derived, 'duration') : sum(derived, 'duration')));
+    line('Derived time included in execution', duration(sum(derived, 'duration')));
     if (derived.some(r => r.basis === 'derived-prefix'))
       dialog.append(node('p', 'work-foot', 'Some parent turns end at the last verified event. Later work is unknown.'));
   }
   const owned = new Set(rows.filter(r => r.basis === 'derived-owned-parent').map(r => r.request));
-  if (!modern && rows.some(r => r.agent === 'hermes' && r.request && !owned.has(r.request)))
+  if (rows.some(r => r.agent === 'hermes' && r.request && !owned.has(r.request)))
     dialog.append(node('p', 'work-foot', 'Some Hermes parent tokens could not be allocated. Totals include verified usage only.'));
   line('Agent', 'Execution  ·  Tokens', true);
   for (const agent of new Set(rows.map(r => r.agent))) {
     const group = rows.filter(r => r.agent === agent), usage = summarize(group);
     line(agentName(agent), duration(usage.duration) + '  ·  ' + number(usage.tokens));
-    if (!modern) continue;
-    const buckets = new Map();
-    for (const row of group.filter(r => r.kind !== 'request' || r.point)) {
-      const label = modelName(row);
-      if (!buckets.has(label)) buckets.set(label, []);
-      buckets.get(label).push(row);
-    }
-    for (const [label, modelRows] of buckets) {
-      const stats = summarize(modelRows);
-      line('↳ ' + label, duration(stats.duration) + '  ·  ' + number(stats.tokens));
-    }
   }
-  if (modern && rows.some(r => r.kind === 'session_usage')) {
-    line('Session-level tokens', number(summarize(rows.filter(r => r.kind === 'session_usage')).tokens));
-  }
-  const advanced = modern ? node('details', 'work-extra') : dialog;
-  if (modern) {
-    advanced.append(node('summary', '', 'Token categories and request details'));
-    dialog.append(advanced);
-    lineTarget = advanced;
-  }
+  const advanced = dialog;
   line('Input excluding cache reads', number(stats.input));
   line('Cache reads', number(stats.cached));
   if (stats.write != null) line('Cache writes', number(stats.write));
   line('Output', number(stats.output));
   if (stats.reasoning != null) line('Of which reasoning', number(stats.reasoning));
   const requests = rows.filter(row => row.kind !== 'session_usage' && row.basis !== 'hermes-session');
-  if ((day != null || (modern && interval)) && requests.length) {
+  if (day != null && requests.length) {
     line('Requests', 'Local time', true);
     const groups = new Map();
     for (const row of requests.sort((a, b) => startOf(a) - startOf(b))) {
-      const key = modern ? row.request : [row.request, row.agent, ...row.tasks].join('/');
+      const key = [row.request, row.agent, ...row.tasks].join('/');
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
@@ -203,7 +213,7 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
       const first = group[0], usage = summarize(group);
       const event = node('div', 'work-event');
       const timing = usage.duration === null ? 'Duration unknown' : duration(usage.duration);
-      const models = modern ? [...new Set(group.filter(r => r.model).map(r => r.model))] : [];
+      const models = [];
       event.append(node('span', '', [clock(startOf(first)), agentName(first.agent), models.join(' / '), timing, group.length === 1 ? timingSource(first) : '',
         first.tasks.length > 1 ? 'Shared' : '', usage.tokens == null ? '' : number(usage.tokens) + ' tokens'].filter(Boolean).join(' · ')));
       for (const id of first.tasks) {
@@ -229,12 +239,7 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
   }
   const coverage = stats.requests + (stats.requests === 1 ? ' request' : ' requests') +
     (stats.unknown ? ' · ' + stats.unknown + (stats.unknown === 1 ? ' record' : ' records') + ' with unknown execution time' : '');
-  if (modern) {
-    const incomplete = stats.incomplete ? ' · ' + stats.incomplete + ' with incomplete time or individual token usage' : '';
-    dialog.append(node('p', 'work-foot', stats.requests + ' requests' + incomplete
-      + '. Elapsed time is the union of confirmed intervals. Session totals are shared without per-request allocation.'));
-    if (data.stale || data.unavailable) dialog.append(node('p', 'work-foot', 'Some Git AI data could not be refreshed.'));
-  } else dialog.append(node('p', 'work-foot', (data.health?.partial === false && data.health.publication === data.generated ? '' : 'Partial coverage · ') + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
+  dialog.append(node('p', 'work-foot', (data.health?.partial === false && data.health.publication === data.generated ? '' : 'Partial coverage · ') + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
   if (stats.shared) dialog.append(node('p', 'work-foot', stats.shared + ' shared operations. Each appears in all linked tasks and counts once in daily totals.'));
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);

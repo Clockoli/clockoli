@@ -82,14 +82,15 @@ test('heatmap accounts for the repeated DST hour without placing aggregate-only 
   } finally { if(before===undefined) delete process.env.TZ;else process.env.TZ=before; }
 });
 
-test('only the dedicated analytics page can request team read scope, without arbitrary branch selectors', async () => {
+test('only the dedicated analytics page may request a personal read, with no team or branch selectors', async () => {
   const { analyticsRequest }=await import('../src/background/message-policy.js');
   const extension='chrome-extension://test/';
-  const valid={type:'LOAD_AI_ANALYTICS',from:10,to:100,team:true};
+  const valid={type:'LOAD_AI_ANALYTICS',from:10,to:100};
   const page=extension+'src/analytics/analytics.html';
-  assert.deepEqual(analyticsRequest(valid,{url:page+'#view=tasks'},extension),{start:10,end:100,team:true});
+  assert.deepEqual(analyticsRequest(valid,{url:page+'#view=tasks'},extension),{start:10,end:100});
   assert.throws(()=>analyticsRequest(valid,{url:extension+'src/reports/reports.html'},extension));
   assert.throws(()=>analyticsRequest(valid,{url:'https://example.com'},extension));
   assert.throws(()=>analyticsRequest({...valid,branch:'unexpected'},{url:page},extension));
+  assert.throws(()=>analyticsRequest({...valid,team:true},{url:page},extension));
   assert.throws(()=>analyticsRequest({...valid,from:1000},{url:page},extension));
 });

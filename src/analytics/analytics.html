@@ -29,39 +29,47 @@
   <main class="analytics">
     <header class="analytics-header">
       <div>
-        <h1>AI Analytics</h1>
-        <p>See where AI contributes to your tracked work.</p>
+        <h1>Task Explorer</h1>
+        <p>Compare the human effort and AI resources behind your GitHub tasks.</p>
       </div>
       <div class="source-status">
-        <span id="source" role="status">Loading published activity…</span>
+        <span id="source" role="status"></span>
         <button id="refresh" type="button">Refresh</button>
       </div>
     </header>
-    <nav id="analytics-views" class="analytics-views" aria-label="Analytics views">
-      <button type="button" data-view="overview" aria-current="page">Overview</button>
-      <button type="button" data-view="tasks">Tasks</button>
-      <button type="button" data-view="agents">Agents &amp; Models</button>
-      <button type="button" data-view="timeline">Timeline</button>
-    </nav>
-    <form id="filters" class="filters" aria-label="Analytics filters">
+    <form id="filters" class="filters" aria-label="Task filters">
       <label>Period<select name="preset" aria-label="Period"></select></label>
-      <label id="from-field" hidden>From<input name="from" aria-label="From" type="date"></label>
-      <label id="to-field" hidden>Through<input name="to" aria-label="Through" type="date"></label>
-      <label>People<select name="person" aria-label="People"><option value="me">My activity</option><option value="team">Team activity</option></select></label>
-      <label>Repository<select name="repository" aria-label="Repository"><option value="">All repositories</option></select></label>
-      <label>Task<select name="task" aria-label="Task"><option value="">All tasks</option></select></label>
-      <label>Agent<select name="agent" aria-label="Agent"><option value="">All agents</option></select></label>
-      <label>Model<select name="model" aria-label="Model"><option value="">All models</option></select></label>
-      <button id="clear" type="button" class="quiet">Clear filters</button>
+      <label id="from-field" hidden>From<input name="from" type="date"></label>
+      <label id="to-field" hidden>Through<input name="to" type="date"></label>
+      <label>Repository<select name="repository" aria-label="Repository"></select></label>
+      <label class="search-field">Find a task<input name="search" type="search" placeholder="Title or #number"></label>
+      <label class="model-field">Model<select name="model" aria-label="Model"></select></label>
     </form>
-    <div class="context-line">
-      <span id="range-label"></span>
-      <span id="filter-label"></span>
-    </div>
-    <div id="alerts" role="status"></div>
-    <div id="analytics-content" aria-busy="true">
-      <div class="empty-panel" role="status"><span class="loading-marker"></span><h2>Loading analytics</h2><p>Reading confirmed activity from Git.</p></div>
-    </div>
+    <p id="notice" role="status" hidden></p>
+    <section class="explorer" aria-labelledby="plot-title">
+      <header class="plot-head">
+        <div><h2 id="plot-title">Tasks by resource</h2><p id="plot-summary" role="status"></p></div>
+        <div class="axes">
+          <label>X axis<select id="axis-x" aria-label="X axis"></select></label>
+          <label>Y axis<select id="axis-y" aria-label="Y axis"></select></label>
+          <label>Scale<select id="axis-scale" aria-label="Scale"><option value="auto">Auto</option><option value="linear">Linear</option><option value="log">Log-like</option></select></label>
+        </div>
+      </header>
+      <div id="plot" aria-busy="true"></div>
+      <footer class="plot-foot">
+        <div><p id="plot-note"></p><p id="scale-note"></p></div>
+        <div class="picker"><label for="pick-task">Select a task</label><select id="pick-task"></select><button id="pick-add" type="button">Add</button></div>
+      </footer>
+    </section>
+    <section id="comparison" class="comparison" aria-labelledby="comparison-title"></section>
+    <footer class="pricing">
+      <div>
+        <a href="https://openrouter.ai/api/v1/models" target="_blank" rel="noreferrer">OpenRouter pricing</a>
+        <span id="pricing-date"></span>
+        <p>Approximate API-equivalent cost based on OpenRouter pricing. This is not your actual subscription expense.</p>
+      </div>
+      <button id="enable-prices" type="button" hidden>Enable cost estimates</button>
+    </footer>
   </main>
   <script type="module" src="../ui/pending-navigation.js"></script>
   <script type="module" src="analytics.js"></script>

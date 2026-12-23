@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const root = new URL('../', import.meta.url);
 const fixture = path => readFile(new URL('./fixtures/git-ai/' + path, import.meta.url), 'utf8');
 
-test('task details filter independently by agent and native model without assigning mixed execution', async () => {
+test('task details preserve exact models and keep mixed execution unallocated', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'clockoli-git-ai-browser-'));
   let context;
   try {
@@ -18,6 +18,11 @@ test('task details filter independently by agent and native model without assign
     const origin = `chrome-extension://${new URL(worker.url()).host}`;
     const page = await context.newPage();
     await page.goto(origin + '/src/tasks/tasks.html');
+    expect(await page.evaluate(()=>chrome.runtime.sendMessage({type:'GET_AI_PRICING'})))
+      .toMatchObject({ok:true,data:{status:'disabled'}});
+    expect(await page.evaluate(()=>chrome.runtime.sendMessage({type:'GET_AI_PRICING',model:'private'})))
+      .toMatchObject({ok:false});
+
     const paths = ['agents/2026-12/22.jsonl', 'agents/2026-12/23.jsonl'];
     const files = await Promise.all(paths.map(fixture));
     await page.evaluate(async ({ paths, files }) => {
@@ -37,14 +42,12 @@ test('task details filter independently by agent and native model without assign
     }, { paths, files });
     await page.locator('#ai-fixture-details').click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText('↳ provider/Exact-01', { exact: true })).toHaveCount(2);
-    await dialog.getByLabel('Agent').selectOption('hermes');
-    await dialog.getByLabel('Model').selectOption('provider/Exact-01');
-    await expect(dialog.getByText('Unknown  ·  100', { exact: true })).toHaveCount(2);
-    await expect(dialog.getByText('↳ provider/Exact-01', { exact: true })).toHaveCount(1);
-    await expect(dialog.getByText('Session-level tokens', { exact: true })).toBeVisible();
-    await dialog.getByLabel('Model').selectOption(':mixed');
-    await expect(dialog.getByText('↳ Multiple models · execution unallocated', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Human turns',{exact:true})).toBeVisible();
+    await expect(dialog.locator('dt').filter({hasText:'Est. API cost'})).toBeVisible();
+    await dialog.locator('summary').click();
+    await expect(dialog.getByText('provider/Exact-01',{exact:true})).toHaveCount(1);
+    await expect(dialog.getByText('Multiple models · unallocated',{exact:true})).toBeVisible();
+    await expect(dialog.getByText('Unknown model',{exact:true})).toBeVisible();
   } finally {
     await context?.close();
     await rm(profile, { recursive: true, force: true });

@@ -25,7 +25,7 @@ const EXTENSION_MESSAGES = new Set([
   'CLEAR_LOCAL_CONFIGURATION', 'MERGE_TASKS', 'GET_ADDON_SETTINGS', 'SET_ADDON_ENABLED',
   'GET_CLOCKIFY_MIGRATION_PREVIEW', 'GET_CLOCKIFY_MIGRATION_SUGGESTIONS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'CONFIRM_CLOCKIFY_MIGRATION', 'RESTORE_CLOCKIFY_MIGRATION_PREVIEW', 'INVITE_MIGRATED_USER',
   'CLEANUP_CLOCKIFY_TEST_IMPORTS', 'DELETE_ALL_CLOCKOLI_RECORDS',
-  'GET_TASK_WORK', 'LOAD_AI_ANALYTICS',
+  'GET_TASK_WORK', 'LOAD_AI_ANALYTICS', 'GET_AI_PRICING',
   'AGENT_COLLECTOR_STATUS', 'AGENT_COLLECTOR_CONTROL', 'AGENT_WORKFLOW_SUMMARY', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY',
 ]);
 const COMPLETED_MUTATION_MESSAGES = new Set([
@@ -82,11 +82,20 @@ export function analyticsRequest(message, sender, extensionOrigin) {
   if (message?.type !== 'LOAD_AI_ANALYTICS' ||
       assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
       sender?.url?.split(/[?#]/, 1)[0] !== extensionOrigin + 'src/analytics/analytics.html' ||
-      Object.keys(message).sort().join(',') !== 'from,team,to,type' || typeof message.team !== 'boolean' ||
+      Object.keys(message).sort().join(',') !== 'from,to,type' ||
       !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to) ||
       message.from < 0 || message.to > 253402300799999 || message.from >= message.to ||
-      message.to - message.from > 734 * 86400000) throw new Error('Invalid AI analytics request');
-  return { start: message.from, end: message.to, team: message.team };
+      message.to - message.from > 367 * 86400000) throw new Error('Invalid AI analytics request');
+  return { start: message.from, end: message.to };
+}
+
+export function pricingRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'GET_AI_PRICING' || Object.keys(message).length !== 1
+      || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension'
+      || !['analytics/analytics.html', 'times/times.html', 'tasks/tasks.html']
+        .some(path => sender?.url?.split(/[?#]/, 1)[0] === extensionOrigin + 'src/' + path)) {
+    throw new Error('Invalid AI pricing request');
+  }
 }
 
 export function agentMatchingStatusRequest(message, sender, extensionOrigin) {
