@@ -46,3 +46,8 @@ button.work-open:hover { text-decoration: underline; }
 .work-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
 .work-filters label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .work-filters select { max-width: 260px; color: inherit; background: var(--bgColor-default, #fff); }
+.work-analytics { display:block; margin:10px 0 6px; padding:7px 12px; width:max-content; max-width:100%; border-radius:6px;
+  color:var(--button-primary-fgColor-rest,#fff); background:var(--button-primary-bgColor-rest,#1f883d); font-weight:600; text-decoration:none; }
+.work-analytics:hover { text-decoration:underline; }
+.work-extra { margin-top:10px; padding-top:6px; border-top:1px solid var(--borderColor-muted); }
+.work-extra summary { color:var(--fgColor-accent); cursor:pointer; }

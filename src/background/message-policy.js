@@ -25,7 +25,7 @@ const EXTENSION_MESSAGES = new Set([
   'CLEAR_LOCAL_CONFIGURATION', 'MERGE_TASKS', 'GET_ADDON_SETTINGS', 'SET_ADDON_ENABLED',
   'GET_CLOCKIFY_MIGRATION_PREVIEW', 'GET_CLOCKIFY_MIGRATION_SUGGESTIONS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'CONFIRM_CLOCKIFY_MIGRATION', 'RESTORE_CLOCKIFY_MIGRATION_PREVIEW', 'INVITE_MIGRATED_USER',
   'CLEANUP_CLOCKIFY_TEST_IMPORTS', 'DELETE_ALL_CLOCKOLI_RECORDS',
-  'GET_TASK_WORK',
+  'GET_TASK_WORK', 'LOAD_AI_ANALYTICS',
   'AGENT_COLLECTOR_STATUS', 'AGENT_COLLECTOR_CONTROL', 'AGENT_WORKFLOW_SUMMARY', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY',
 ]);
 const COMPLETED_MUTATION_MESSAGES = new Set([
@@ -76,6 +76,17 @@ export function taskWorkRequest(message, sender, extensionOrigin) {
       || message.from < 0 || message.to > 253402300799999 || message.from >= message.to
       || message.to - message.from > (sender.url.endsWith('/tasks.html') ? 367 : 32) * 86400000) throw new Error('Invalid task work period');
   return { start: message.from, end: message.to };
+}
+
+export function analyticsRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'LOAD_AI_ANALYTICS' ||
+      assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
+      sender?.url?.split(/[?#]/, 1)[0] !== extensionOrigin + 'src/analytics/analytics.html' ||
+      Object.keys(message).sort().join(',') !== 'from,team,to,type' || typeof message.team !== 'boolean' ||
+      !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to) ||
+      message.from < 0 || message.to > 253402300799999 || message.from >= message.to ||
+      message.to - message.from > 734 * 86400000) throw new Error('Invalid AI analytics request');
+  return { start: message.from, end: message.to, team: message.team };
 }
 
 export function agentMatchingStatusRequest(message, sender, extensionOrigin) {

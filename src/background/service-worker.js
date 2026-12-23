@@ -55,7 +55,7 @@ import { OnboardingCoordinator } from '../services/onboarding-coordinator.js';
 import { RepositoryInvitationService } from '../services/repository-invitations.js';
 import { withRepositoryRecovery } from '../services/repository-operation-recovery.js';
 import { discoverUserStorageBranches, verifyRestoredStorageBranch } from '../services/user-storage-branch.js';
-import { taskWorkRequest, addTimeForSender, agentCollectorRequest, agentMatchingRequest, agentMatchingStatusRequest, agentSemanticRequest, agentWorkflowRequest, assertMessageAllowed, cachedViewRequest, dayRangeForSender, destinationIdForCompletedMutation, entryTaskSearchForSender, optionalBillable, requestedStartDestinationId, taskUrlForParticipantLoad, taskUrlForStart, taskUrlForTimelineSwitch, weekRangeForSender } from './message-policy.js';
+import { analyticsRequest, taskWorkRequest, addTimeForSender, agentCollectorRequest, agentMatchingRequest, agentMatchingStatusRequest, agentSemanticRequest, agentWorkflowRequest, assertMessageAllowed, cachedViewRequest, dayRangeForSender, destinationIdForCompletedMutation, entryTaskSearchForSender, optionalBillable, requestedStartDestinationId, taskUrlForParticipantLoad, taskUrlForStart, taskUrlForTimelineSwitch, weekRangeForSender } from './message-policy.js';
 import { activeDestinationId, requireConfiguredDestinationId, resolveStartDestinationId, selectReadDestinations, syncPendingAll } from './destination-runtime.js';
 import { emitClockifyMigrationProgress, isClockifyProgressRequestId, registerClockifyMigrationProgressPort } from './clockify-migration-progress.js';
 import { GitAIReader } from '../services/git-ai.js';
@@ -741,7 +741,36 @@ async function loadTaskParticipants(message, sender, extensionOrigin) {
   finally { if (reportLoads.get(loadKey)?.promise === promise) reportLoads.delete(loadKey); }
 }
 
-async function loadGitTaskWork(range) {
+async function analyticsBranches(config, github, auth, team) {
+  const owner = /^clockoli\/users\/([1-9]\d*)$/.exec(config.branch)?.[1];
+  const expected = config.restoredStorageUserId ?? auth.githubUserId;
+  const own = owner && (expected == null || owner === String(expected))
+    ? [{ id: owner, branch: config.branch, github, login: await destinationUser(config, auth) }] : [];
+  if (!team || auth.mode === 'pat') return own;
+  const users = await discoverUserStorageBranches(
+    github.forBranch(config.defaultBranch || config.branch, 'default'),
+    { signal: AbortSignal.timeout(15000), cache: store, concurrency: 4 },
+  );
+  const indexed = new Map(own.map(user => [user.branch, user]));
+  for (const user of users) indexed.set(user.branch, { ...user, id: String(user.id) });
+  return [...indexed.values()];
+}
+
+function appendAnalyticsHuman(result, scopedHuman, projection, config, member, firstTask) {
+  const indices = new Map(projection.tasks.flatMap((task, index) => task.url ? [[task.url, index + firstTask]] : []));
+  for (const row of scopedHuman) {
+    const url = row.taskUrl;
+    if (!url) continue;
+    if (!indices.has(url)) {
+      indices.set(url, result.tasks.length);
+      result.tasks.push({ kind: 'url', id: 'url:' + url, url, title: row.taskTitle || url, owner: member.id,
+        destinationId: config.id, humanAvailable: true });
+    }
+    result.human.push({ task: indices.get(url), owner: member.id, start: Date.parse(row.startedAt), end: Date.parse(row.endedAt) });
+  }
+}
+
+async function loadGitTaskWork(range, analytics = false) {
   const snapshot = await configuredSnapshot({ localOnly: true });
   const { auth } = snapshot;
   if (!auth) return null;
@@ -749,38 +778,69 @@ async function loadGitTaskWork(range) {
   range ??= { start: end - 30 * 86400000, end };
   const result = { source: 'git', from: range.start, to: range.end, generated: null, tasks: [], work: [],
     revisions: [], stale: false, unavailable: false };
+  const configs = selectReadDestinations(snapshot);
+  if (analytics) Object.assign(result, { human: [], people: [], storage: configs.map(({id,label}) => ({id,label})),
+    incompleteOwners: [], configured: configs.length > 0, teamSupported: auth.mode !== 'pat' });
   const branches = new Set();
-  for (const config of selectReadDestinations(snapshot)) {
-    const owner = /^clockoli\/users\/([1-9]\d*)$/.exec(config.branch)?.[1];
-    const expected = config.restoredStorageUserId ?? auth.githubUserId;
-    if (!owner || !config.repoId || (expected != null && owner !== String(expected))) continue;
+  for (const config of configs) {
+    if (!config.repoId) continue;
     const github = githubForConfig(config);
-    const key = JSON.stringify([config.repoId, config.branch]);
-    if (branches.has(key)) continue;
-    branches.add(key);
-    const authority = JSON.stringify([snapshot.authGeneration, snapshot.generation, config.id]);
-    let ai;
+    let members;
     try {
-      ai = await gitAI.load(github, key, authority);
+      members = await analyticsBranches(config, github, auth, analytics && range.team);
     } catch {
       result.unavailable = true;
-      continue;
+      result.humanUnavailable = true;
+      members = await analyticsBranches(config, github, auth, false);
     }
-    result.revisions.push(ai.revision);
-    result.stale ||= ai.stale;
-    if (!ai.records.length) continue;
-    for (const r of ai.records) result.generated = Math.max(result.generated ?? 0, r.updated);
-    const user = await destinationUser(config, auth);
-    const human = user ? await new ReportService({ github, cache: store, cacheGeneration: snapshot.generation })
-      .loadUserRange({ startDate: '0001-01-01', endDate: new Date(Math.min(253402300799999, range.end + 86400000)).toISOString().slice(0, 10) },
-        user, { signal: AbortSignal.timeout(10000) }, { maxFiles: 240, maxBytes: 100 * 1024 * 1024, maxRecords: 500000 }).catch(() => null) : null;
-    const scopedHuman = human?.filter(row => Date.parse(row.endedAt) > range.start && Date.parse(row.startedAt) < range.end)
-      .map(row => ({ ...row, startedAt: new Date(Math.max(range.start, Date.parse(row.startedAt))).toISOString(),
-        endedAt: new Date(Math.min(range.end, Date.parse(row.endedAt))).toISOString() }));
-    const projection = projectAI(ai.records, scopedHuman ?? [], config.id + ':', range);
-    result.tasks.push(...projection.tasks.map(task => ({ ...task, destinationId: config.id, humanAvailable: human != null })));
-    const firstTask = result.tasks.length - projection.tasks.length;
-    for (const row of projection.work) result.work.push({ ...row, tasks: row.tasks.map(id => firstTask + id) });
+    if (members.length > 24) {
+      // Preserve the personal result even where the full team exceeds the interactive read budget.
+      result.unavailable = true;
+      result.humanUnavailable = true;
+      members = await analyticsBranches(config, github, auth, false);
+    }
+    for (const member of members) {
+      const key = JSON.stringify([config.repoId, member.branch]);
+      if (branches.has(key)) continue;
+      branches.add(key);
+      const authority = JSON.stringify([snapshot.authGeneration, snapshot.generation, config.id]);
+      let ai;
+      try {
+        ai = await gitAI.load(member.github, key, authority);
+      } catch {
+        result.unavailable = true;
+        // For an unreadable branch do not request or retain its human data either.
+        if (analytics) result.humanUnavailable = true;
+        continue;
+      }
+      result.revisions.push(ai.revision);
+      result.stale ||= ai.stale;
+      if (analytics && !result.people.some(person => person.id === member.id)) {
+        result.people.push({ id: member.id, label: member.login || 'Connected user', own: config.branch === member.branch });
+      }
+      if (!ai.records.length && !analytics) continue;
+      for (const r of ai.records) result.generated = Math.max(result.generated ?? 0, r.updated);
+      const human = member.login ? await new ReportService({ github: member.github, cache: store, cacheGeneration: snapshot.generation })
+        .loadUserRange({ startDate: '0001-01-01', endDate: new Date(Math.min(253402300799999, range.end + 86400000)).toISOString().slice(0, 10) },
+          member.login, { signal: AbortSignal.timeout(10000) }, { maxFiles: 240, maxBytes: 100 * 1024 * 1024, maxRecords: 500000 }).catch(() => null) : null;
+      if (analytics && human == null) result.incompleteOwners.push(member.id);
+      const scoped = human?.filter(row => (!analytics || row.actor?.kind === 'human') &&
+        Date.parse(row.endedAt) > range.start && Date.parse(row.startedAt) < range.end)
+        .map(row => ({ ...row, startedAt: new Date(Math.max(range.start, Date.parse(row.startedAt))).toISOString(),
+          endedAt: new Date(Math.min(range.end, Date.parse(row.endedAt))).toISOString() })) ?? [];
+      const prefix = analytics ? key + ':' : config.id + ':';
+      const projection = projectAI(ai.records, scoped, prefix, range);
+      const firstTask = result.tasks.length;
+      result.tasks.push(...projection.tasks.map(task => ({ ...task, destinationId: config.id, humanAvailable: human != null,
+        ...(analytics && { owner: member.id }) })));
+      for (const row of projection.work) result.work.push({ ...row, tasks: row.tasks.map(id => firstTask + id),
+        ...(analytics && { owner: member.id }) });
+      if (analytics) appendAnalyticsHuman(result, scoped, projection, config, member, firstTask);
+    }
+  }
+  if (analytics && configs.length && !branches.size) {
+    result.unavailable = true;
+    result.humanUnavailable = true;
   }
   const current = await configuredSnapshot({ localOnly: true });
   if (!current.auth || current.authGeneration !== snapshot.authGeneration || current.generation !== snapshot.generation) return null;
@@ -1490,6 +1550,9 @@ async function handle(message, sender) {
   const extensionOrigin = chrome.runtime.getURL('');
   assertMessageAllowed(message.type, sender, extensionOrigin);
   if (globalThis.clockoliLocalDataTransitioning) throw new Error('Clockoli is reloading after a local data change.');
+  if (message.type === 'LOAD_AI_ANALYTICS') {
+    return loadGitTaskWork(analyticsRequest(message, sender, extensionOrigin), true);
+  }
   if (message.type === 'GET_TASK_WORK') {
     return loadGitTaskWork(taskWorkRequest(message, sender, extensionOrigin));
   }
@@ -2590,7 +2653,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   const reportReadOnly = ['LOAD_REPORT', 'LOAD_MY_TIME_OFF', 'LOAD_TEAM_TIME_OFF', 'LOAD_TASK_PARTICIPANTS', 'CANCEL_REPORT', 'GET_EXCHANGE_RATES'].includes(message?.type);
   const localStateRead = ['GET_STATE', 'GET_PAGE_STATE'].includes(message?.type) && !message?.refresh;
-  const readOnly = reportReadOnly || localStateRead || ['GET_TASK_WORK', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY', 'GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS', 'GET_TIME_OFF_SETTINGS', 'GET_TIME_OFF_NOTIFICATION_PREFERENCE', 'CHECK_TIME_OFF_TASK'].includes(message?.type);
+  const readOnly = reportReadOnly || localStateRead || ['GET_TASK_WORK', 'LOAD_AI_ANALYTICS', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY', 'GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS', 'GET_TIME_OFF_SETTINGS', 'GET_TIME_OFF_NOTIFICATION_PREFERENCE', 'CHECK_TIME_OFF_TASK'].includes(message?.type);
   const changesConfiguration = ['SAVE_CONFIG', 'UPDATE_DISPLAY_PREFERENCES', 'IMPORT_SETTINGS', 'EXPORT_FULL_LOCAL_BACKUP', 'IMPORT_FULL_LOCAL_BACKUP', 'RESET_FULL_LOCAL_DATA', 'CLEAR_LOCAL_CACHE', 'CHECK_REPOSITORY_ACCESS', 'SELECT_REPOSITORY', 'SET_DEFAULT_DESTINATION', 'REMOVE_DESTINATION', 'DISCONNECT_GITHUB_APP', 'CLEAR_LOCAL_CONFIGURATION', 'INVITE_REPOSITORY_USER', 'SAVE_TIME_OFF_SETTINGS', 'SAVE_TIME_OFF_NOTIFICATION_PREFERENCE'].includes(message?.type);
   let operation;
   if (changesConfiguration) {

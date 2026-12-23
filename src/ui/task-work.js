@@ -1,7 +1,10 @@
 import { taskPeriodRange } from '../domain/tasks.js';
+import { exactSum, filterWork, inRange, intervalOf, measured, summarize } from '../domain/ai-work.js';
+import { metricDefinitions, taskKey } from '../domain/ai-analytics.js';
+import { dayKey } from '../domain/ai-analytics-dates.js';
+export { filterWork, inRange, summarize } from '../domain/ai-work.js';
 
 const agents = { hermes: 'Hermes', codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode' };
-const counters = ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'];
 const number = n => n == null ? 'Unknown' : (typeof n === 'string' ? BigInt(n) : n).toLocaleString('en-US');
 const agentName = agent => Object.hasOwn(agents, agent) ? agents[agent] : agent;
 const periodEnd = data => data.to ?? data.generated;
@@ -26,73 +29,7 @@ function duration(ms, compact = false) {
   return [h && h + 'h', m && m + 'm', (s || !m && !h) && s + 's'].filter(Boolean).join(' ');
 }
 
-// Day clipping affects effort, never the amount of an indivisible token
-// measurement. Count those once on the local date of completion.
-export function inRange(work, start, end) {
-  const rows = [];
-  for (const row of work) {
-    const completes = start <= row.end && row.end < end;
-    if (row.kind) {
-      const span = row.interval;
-      const interval = span && Math.min(end, span[1]) > Math.max(start, span[0])
-        ? [Math.max(start, span[0]), Math.min(end, span[1])] : null;
-      if (!completes && !interval) continue;
-      const part = { ...row, interval };
-      if (!completes) for (const key of ['duration', ...counters]) part[key] = null;
-      rows.push(part);
-      continue;
-    }
-    if (row.duration === null || row.duration === 0) {
-      if (completes) rows.push(row);
-      continue;
-    }
-    const to = Math.min(end, row.end), from = Math.max(start, row.end - row.duration);
-    if (to <= from && !completes) continue;
-    const part = { ...row, end: to, duration: Math.max(0, to - from) };
-    if (!completes) for (const key of counters) part[key] = null;
-    rows.push(part);
-  }
-  return rows;
-}
-
-const maxMetric = 9223372036854775807n;
-function exactSum(rows, key) {
-  let result = null;
-  for (const row of rows) {
-    if (row[key] == null) continue;
-    result = (result ?? 0n) + BigInt(row[key]);
-    if (result > maxMetric) throw new Error('AI metric total exceeds signed 64-bit range');
-  }
-  return result;
-}
-
-export function filterWork(rows, agent = '', model = '') {
-  return rows.filter(row => (!agent || row.agent === agent) && (!model
-    || (model === ':unknown' ? !row.model && !row.mixed
-      : model === ':mixed' ? row.mixed : row.model === model)));
-}
-
-const measured = row => !row.kind || row.kind === 'operation';
-const intervalOf = row => row.kind ? row.interval : row.duration == null ? null : [row.end - row.duration, row.end];
 const startOf = row => intervalOf(row)?.[0] ?? row.end;
-
-export function summarize(rows) {
-  const modern = rows.some(row => row.kind);
-  const activity = rows.filter(row => row.kind !== 'session_usage' && row.basis !== 'hermes-session');
-  const durations = modern ? exactSum(rows, 'duration') : sum(rows, 'duration');
-  const timed = new Set(rows.filter(r => r.duration != null || intervalOf(r)).flatMap(r => r.requests ?? [r.request]));
-  const requests = new Set(activity.flatMap(r => r.requests ?? [r.request]));
-  const tokens = new Set(activity.filter(row => row.kind === 'usage' && row.tokens != null).flatMap(r => r.requests ?? [r.request]));
-  const totals = { duration: durations, elapsed: null, shared: rows.filter(r => r.tasks.length > 1).length,
-    requests: requests.size, incomplete: modern ? [...requests].filter(id => !timed.has(id) || !tokens.has(id)).length : null, unknown: modern ? [...requests].filter(id => !timed.has(id)).length : activity.filter(r => r.duration === null).length };
-  for (const k of counters) totals[k] = modern ? exactSum(rows, k) : sum(rows, k);
-  let end = 0;
-  for (const [a, b] of rows.map(intervalOf).filter(Boolean).sort((a, b) => a[0] - b[0])) {
-    totals.elapsed = (totals.elapsed ?? 0) + Math.max(0, b - Math.max(a, end));
-    end = Math.max(end, b);
-  }
-  return totals;
-}
 
 function node(tag, className, text) {
   const el = document.createElement(tag);
@@ -170,8 +107,8 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
       document.querySelectorAll('dialog.task-work[open] select')[field]?.focus();
     };
     control('Agent', [['', 'All agents'], ...[...new Set(allRows.map(r => r.agent))].sort().map(a => [a, agentName(a)])],
-      agent, next => redraw(next, '', 0));
-    const available = filterWork(allRows, agent).filter(row => row.kind !== 'request' || row.point);
+      agent, next => redraw(next, model, 0));
+    const available = allRows.filter(row => row.kind !== 'request' || row.point);
     const models = [...new Set(available.map(row => row.mixed ? ':mixed' : row.model ?? ':unknown'))].sort();
     control('Model', [['', 'All models'], ...models.map(m => [m, m === ':unknown' ? 'Unknown' : m === ':mixed' ? 'Multiple models' : m])],
       model, next => redraw(agent, next, 1));
@@ -181,14 +118,33 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
   const humanLabel = day != null ? 'Human' : 'Human (completed)';
   for (const [label, value] of [[humanLabel, duration(human)], ['AI execution', duration(stats.duration)], ['AI elapsed', duration(stats.elapsed)]]) {
     const cell = node('div', '');
+    cell.title = metricDefinitions[label === 'AI execution' ? 'duration' : label === 'AI elapsed' ? 'elapsed' : 'human'];
     cell.append(node('span', '', label), node('strong', '', value));
     metrics.append(cell);
   }
   dialog.append(metrics);
+  let lineTarget = dialog;
   function line(label, value, strong = false) {
     const el = node('div', strong ? 'work-line work-total' : 'work-line');
     el.append(node('span', '', label), node('span', '', value));
-    dialog.append(el);
+    lineTarget.append(el);
+  }
+  line('Measured tokens', number(stats.tokens), true);
+  line('AI requests', String(stats.requests));
+  if (modern) {
+    const analytics = node('a', 'work-analytics', 'View AI analytics');
+    const url = new URL('../analytics/analytics.html', import.meta.url);
+    const from = day ?? data.from, end = day == null ? Math.max(from, periodEnd(data) - 1) : day;
+    const route = new URLSearchParams({ from: dayKey(new Date(from)), to: dayKey(new Date(end)), basis: 'local' });
+    if (task != null) {
+      route.set('view', 'tasks');
+      route.set('detail', taskKey(data.tasks[task]));
+    }
+    if (agent) route.set('agent', agent);
+    if (model) route.set('model', model);
+    url.hash = route.toString();
+    analytics.href = url.href;
+    dialog.append(analytics);
   }
   const aggregateOnly = rows.filter(r => r.kind === 'operation' && !r.interval && r.duration != null);
   if (aggregateOnly.length) line('Execution without timestamps', duration(exactSum(aggregateOnly, 'duration')));
@@ -201,15 +157,9 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
     if (derived.some(r => r.basis === 'derived-prefix'))
       dialog.append(node('p', 'work-foot', 'Some parent turns end at the last verified event. Later work is unknown.'));
   }
-  line('Measured tokens', number(stats.tokens), true);
   const owned = new Set(rows.filter(r => r.basis === 'derived-owned-parent').map(r => r.request));
   if (!modern && rows.some(r => r.agent === 'hermes' && r.request && !owned.has(r.request)))
     dialog.append(node('p', 'work-foot', 'Some Hermes parent tokens could not be allocated. Totals include verified usage only.'));
-  line('Input excluding cache reads', number(stats.input));
-  line('Cache reads', number(stats.cached));
-  if (stats.write != null) line('Cache writes', number(stats.write));
-  line('Output', number(stats.output));
-  if (stats.reasoning != null) line('Of which reasoning', number(stats.reasoning));
   line('Agent', 'Execution  ·  Tokens', true);
   for (const agent of new Set(rows.map(r => r.agent))) {
     const group = rows.filter(r => r.agent === agent), usage = summarize(group);
@@ -229,6 +179,17 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
   if (modern && rows.some(r => r.kind === 'session_usage')) {
     line('Session-level tokens', number(summarize(rows.filter(r => r.kind === 'session_usage')).tokens));
   }
+  const advanced = modern ? node('details', 'work-extra') : dialog;
+  if (modern) {
+    advanced.append(node('summary', '', 'Token categories and request details'));
+    dialog.append(advanced);
+    lineTarget = advanced;
+  }
+  line('Input excluding cache reads', number(stats.input));
+  line('Cache reads', number(stats.cached));
+  if (stats.write != null) line('Cache writes', number(stats.write));
+  line('Output', number(stats.output));
+  if (stats.reasoning != null) line('Of which reasoning', number(stats.reasoning));
   const requests = rows.filter(row => row.kind !== 'session_usage' && row.basis !== 'hermes-session');
   if ((day != null || (modern && interval)) && requests.length) {
     line('Requests', 'Local time', true);
@@ -263,7 +224,7 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
         }
         event.append(runs);
       }
-      dialog.append(event);
+      advanced.append(event);
     }
   }
   const coverage = stats.requests + (stats.requests === 1 ? ' request' : ' requests') +

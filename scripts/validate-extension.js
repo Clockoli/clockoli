@@ -26,11 +26,11 @@ for (const target of values.target ? [values.target] : TARGETS) {
 
   if (JSON.stringify(manifest.optional_host_permissions) !== JSON.stringify(['https://app.clockify.me/*', 'https://openrouter.ai/*', 'https://api.openai.com/*', 'https://api.anthropic.com/*'])) fail('Optional hosts must be limited to Clockify and explicitly selected semantic matching APIs');
   const actionPopup = manifest.action?.default_popup;
-  const referenced = [manifest.background.service_worker, ...(manifest.background.scripts || []), actionPopup, manifest.options_page, 'src/reports/reports.html', 'src/tasks/tasks.html', 'src/times/times.html'].filter(Boolean);
+  const referenced = [manifest.background.service_worker, ...(manifest.background.scripts || []), actionPopup, manifest.options_page, 'src/analytics/analytics.html', 'src/reports/reports.html', 'src/tasks/tasks.html', 'src/times/times.html'].filter(Boolean);
   for (const script of manifest.content_scripts || []) referenced.push(...script.js);
   for (const file of referenced) if (!exists(file)) fail(`Manifest references missing file: ${file}`);
 
-  const htmlFiles = [actionPopup, manifest.options_page, 'src/reports/reports.html', 'src/tasks/tasks.html', 'src/times/times.html'].filter(Boolean);
+  const htmlFiles = [actionPopup, manifest.options_page, 'src/analytics/analytics.html', 'src/reports/reports.html', 'src/tasks/tasks.html', 'src/times/times.html'].filter(Boolean);
   for (const file of htmlFiles) {
     const html = read(file);
     if (/<script(?![^>]+src=)/i.test(html)) fail(`Inline script is forbidden: ${file}`);
