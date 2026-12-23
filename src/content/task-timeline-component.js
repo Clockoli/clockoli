@@ -5879,7 +5879,14 @@
     }
     host.addEventListener('timelinezoom', notifyView);
     host.addEventListener('timeline:viewmodechange', () => props.onViewModeChange?.(timeline.getViewMode()));
-    styleObserver = new MutationObserver(styleTasks);
+    styleObserver = new MutationObserver(records => {
+      // Running ticks can replace the vendor's cards without going through
+      // the adapter. Only redraw AI work for new cards, not our own badges.
+      const cardsReplaced = workView && records.some(record => record.target === timeline.calendarCanvas
+        && [...record.addedNodes].some(node => node.classList?.contains('calendar-task')));
+      if (cardsReplaced) renderStyledTasks();
+      else styleTasks();
+    });
     styleObserver.observe(timeline.shadow, { childList: true, subtree: true });
     detailsObserver = new MutationObserver(renderActions);
     detailsObserver.observe(timeline.detailsInfo, { childList: true, subtree: true });

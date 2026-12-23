@@ -53,3 +53,57 @@ test('task details preserve exact models and keep mixed execution unallocated', 
     await rm(profile, { recursive: true, force: true });
   }
 });
+
+test('Activity restores AI badges when a running timer redraws calendar cards', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'clockoli-ai-running-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(profile, {
+      channel: 'chromium', headless: true,
+      args: [`--disable-extensions-except=${root.pathname}`, `--load-extension=${root.pathname}`],
+    });
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    await expect.poll(() => context.pages().some(page => page.url().endsWith('/src/options/options.html'))).toBe(true);
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${new URL(worker.url()).host}/src/times/times.html`);
+    const badges = await page.evaluate(async () => {
+      const { calendarWork } = await import('/src/ui/task-work.js');
+      const host = document.createElement('div');
+      host.style.cssText = 'width:1100px;height:650px;position:relative';
+      document.body.append(host);
+      const day = new Date(2026, 11, 22).getTime(), hour = 3600000;
+      const url = 'https://github.com/example/project/issues/1';
+      const now = day + 16 * hour;
+      const api = globalThis.ClockoliTaskTimeline.createTimeline(host, {
+        items: [
+          { id: 'previous', url, title: 'Example', startedAt: day + 10 * hour, endedAt: day + 11 * hour },
+          { id: 'running', url, title: 'Example', startedAt: day + 12 * hour, isRunning: true },
+        ],
+        now, domainStart: day - hour, viewMode: 'calendar', weeklyCalendar: true, activityPage: true,
+      });
+      try {
+        api.setCalendarDate(day);
+        api.setTaskWork(calendarWork({
+          source: 'git', from: day, to: day + 86400000, generated: now, tasks: [{ url, human: [] }],
+          work: [10, 13].map(hourOfDay => {
+            const start = day + hourOfDay * hour, end = start + hour / 2;
+            return { kind: 'operation', key: String(start), tasks: [0], duration: String(hour / 2), end, interval: [start, end] };
+          }),
+        }));
+        const root = api.__timeline.shadow;
+        const labels = () => [...root.querySelectorAll('.work-entry')].map(badge => badge.textContent);
+        const before = labels();
+        api.__timeline._updateRunningTaskIncremental(now + 1000);
+        await Promise.resolve();
+        return [before, labels()];
+      } finally {
+        api.destroy();
+        host.remove();
+      }
+    });
+    expect(badges).toEqual([['Human 1:00 · AI 0:30', 'Human 4:00 · AI 0:30'], ['Human 1:00 · AI 0:30', 'Human 4:00 · AI 0:30']]);
+  } finally {
+    await context?.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
