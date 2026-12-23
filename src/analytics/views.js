@@ -3,7 +3,7 @@ import { analyticsScope, breakdown, cacheShare, comparison, concurrency, metricD
 import { dayKey, dateWindow, offsetDay } from '../domain/ai-analytics-dates.js';
 import { intervalOf, summarize } from '../domain/ai-work.js';
 import {
-  activityChart, activityHeat, agentLabel, button, choice, collaboration, dateOfLatest, dateText, definitions,
+  activityChart, activityHeat, agentLabel, button, choice, collaboration, dateOfLatest, dateText, definitions, durationDistribution,
   insightCards, kpis, link, node, number, panel, pct, ranking, scrollbox, taskName, time, timeText, timeline, title, tokenDetails, unknown, values,
 } from './components.js';
 
@@ -242,6 +242,8 @@ function detailTask(ctx) {
   tools.append(ranking(agents,'duration'),node('h3','','Measured model tokens'),ranking(models,'tokens',{model:true}));
   resources.append(tokens,tools);
   root.append(resources);
+  const insights=insightCards(scope,agents,models,ctx.verified?prior:null);
+  if (insights) root.append(insights);
   const filtered={...ctx,scope,filters:{...ctx.filters,task:key}};
   root.append(dailyTimeline(filtered),taskRequests(ctx,scope),parallelPanel(scope),periodComparison(ctx,scope,prior));
   return root;
@@ -274,7 +276,7 @@ function usageSummary(item, ctx) {
   const samples=item.durationSample;
   if (samples.length>1) {
     const dist=node('p','muted',`${number(samples.length)} timed requests range from ${time(samples[0])} to ${time(samples.at(-1))}. The median and P90 use this measured subset.`);
-    box.append(dist);
+    box.append(durationDistribution(samples),dist);
   }
   return box;
 }

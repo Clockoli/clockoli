@@ -122,11 +122,12 @@ export function kpis(scope, previous, verified) {
     if (delta != null) context.append(node('span','kpi-delta',pct(delta,true)),document.createTextNode(' vs prior period'));
     else if (verified && val != null && Number(val)>0 && before[i][2]!=null && Number(before[i][2])===0) context.textContent='Prior period: '+before[i][3](before[i][2]);
     else if (val == null) context.textContent='Not measured';
-    else if (key==='requests' && scope.stats.incomplete) context.textContent=scope.stats.incomplete+' with incomplete measurements';
-    else if (key==='assisted' && scope.assistedShare!=null) context.textContent=pct(scope.assistedShare)+' of human-tracked tasks';
-    else if (key==='duration' && scope.namedAgents.size) context.textContent=number(scope.namedAgents.size)+' active agents';
-    else if (key==='tokens' && scope.namedModels.size) context.textContent=number(scope.namedModels.size)+' known models';
     if (context.textContent) cell.append(context);
+    const evidence = key==='requests' && scope.stats.incomplete ? scope.stats.incomplete+' with incomplete measurements' :
+      key==='assisted' && scope.assistedShare!=null ? pct(scope.assistedShare)+' of human-tracked tasks' :
+      key==='duration' && scope.namedAgents.size ? number(scope.namedAgents.size)+' active agents' :
+      key==='tokens' && scope.namedModels.size ? number(scope.namedModels.size)+' known models' : '';
+    if (evidence) cell.append(node('div','kpi-context kpi-evidence',evidence));
     root.append(cell);
   }
   return root;
@@ -202,7 +203,7 @@ export function activityChart(scope, dates, utc, grain, mode) {
 
 export function ranking(entries, metric, opts = {}) {
   const get=entry=>entry.stats[metric];
-  const shown=entries.filter(entry=>get(entry)!=null).sort((a,b)=>Number(get(b))-Number(get(a))).slice(0,opts.limit??7);
+  const shown=entries.filter(entry=>get(entry)!=null).sort((a,b)=>get(a)<get(b)?1:get(a)>get(b)?-1:0).slice(0,opts.limit??7);
   const list=node('ul','rank-list'), format=metric==='duration'?time:number;
   const max=Number(get(shown[0]??{stats:{}}))||1;
   if (!shown.length) return node('p','muted','No comparable measurements for this metric.');
@@ -254,7 +255,7 @@ export function collaboration(scope) {
 export function insightCards(scope, agents, models, prior) {
   const items=[];
   const biggest=(entries,metric)=>entries.filter(item=>item.stats[metric]!=null)
-    .sort((a,b)=>Number(b.stats[metric])-Number(a.stats[metric]))[0];
+    .sort((a,b)=>a.stats[metric]<b.stats[metric]?1:a.stats[metric]>b.stats[metric]?-1:0)[0];
   const agent=biggest(agents,'duration'), model=biggest(models.filter(item=>!item.key.startsWith(':')),'tokens');
   if (agent?.stats.duration>0n && scope.stats.duration>0n && agents.length>1 && !agents.some(other=>other!==agent&&other.stats.duration===agent.stats.duration)) items.push(agentLabel(agent.key)+' accounted for '+
     pct(Number(agent.stats.duration)/Number(scope.stats.duration))+' of measured AI execution.');
@@ -271,6 +272,25 @@ export function insightCards(scope, agents, models, prior) {
   for (const item of items.slice(0,3)) list.append(node('li','',item));
   root.append(list);
   return root;
+}
+
+export function durationDistribution(samples) {
+  const steps = [['Under 5m', 300000], ['5–15m', 900000], ['15–45m',2700000], ['45m or more', Infinity]];
+  const counts=steps.map(()=>0);
+  for (const duration of samples) counts[steps.findIndex(([,end])=>duration<end)]++;
+  const list=node('ul','rank-list');
+  for (const [i,[name]] of steps.entries()) {
+    const item=node('li'), label=node('div','rank-label'), track=node('div','bar-track'), fill=node('div','bar-fill');
+    label.append(node('span','',name),node('strong','rank-value',number(counts[i])));
+    fill.style.setProperty('--width',pct(counts[i]/samples.length));
+    track.setAttribute('aria-hidden','true');
+    track.append(fill);
+    item.append(label,track);
+    list.append(item);
+  }
+  const section=node('section','duration-distribution');
+  section.append(node('h3','','Measured request durations'),list);
+  return section;
 }
 
 export function tokenDetails(stats) {

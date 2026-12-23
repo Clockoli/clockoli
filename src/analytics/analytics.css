@@ -142,3 +142,7 @@ body { margin:0; background:var(--bgColor-muted); color:var(--fgColor-default); 
 @media(max-width:630px) {
   .filters label:has(input[type=date]) { flex-basis:140px; }
 }
+
+.kpi-evidence { margin-top:4px; }
+.duration-distribution { max-width:560px; }
+.duration-distribution h3 { margin-bottom:10px; }

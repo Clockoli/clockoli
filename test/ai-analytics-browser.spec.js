@@ -43,17 +43,25 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     const timing={};
     let started;
     page.setDefaultTimeout(7000);
+    await page.clock.install({time:new Date('2026-12-23T17:00:00Z')});
     page.on('pageerror',error=>errors.push(error.message));
     const shot=async name=>{if(folder)await page.screenshot({path:join(folder,name+'.png'),fullPage:true});};
     await page.addInitScript(data=>{
       const send=chrome.runtime.sendMessage.bind(chrome.runtime);
-      globalThis.fixtureState={calls:0,mode:'normal'};
+      globalThis.fixtureState={calls:0,mode:location.hash.includes('fixtureLoad')?'loading':'normal'};
       const respond=(result,cb)=>cb?(cb(result),undefined):Promise.resolve(result);
       chrome.runtime.sendMessage=(message,...args)=>{
         const callback=args.find(x=>typeof x==='function');
         if(message.type==='GET_LOCAL_PREFERENCES') return respond({ok:true,data:{reportingUtc:true}},callback);
         if(message.type==='LOAD_AI_ANALYTICS'){
           fixtureState.calls++;
+          if(fixtureState.mode==='loading') return new Promise(()=>{});
+          if(fixtureState.mode==='changed') {
+            const item={...data.work[0],request:'just-published'};
+            return respond({ok:true,data:{...data,work:[...data.work.filter(row=>row.owner==='1'),item],
+              human:data.human.filter(row=>row.owner==='1'),revisions:['fixture-new'],
+              generated:Date.UTC(2026,11,31,20),people:data.people.filter(person=>person.own)}},callback);
+          }
           if(fixtureState.mode==='error') return respond({ok:false,error:'temporary'},callback);
           const indices=new Set(message.team?[0,1,2]:[0,1]);
           const value={...data,work:data.work.filter(row=>indices.has(row.tasks[0])),human:data.human.filter(r=>indices.has(r.task)),
@@ -109,6 +117,11 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     await expect(page.getByRole('region',{name:'Execution lanes'})).toBeVisible();
     await shot('timeline');
     expect(await page.evaluate(()=>fixtureState.calls)).toBe(1);
+    await page.evaluate(()=>{fixtureState.mode='changed';});
+    await page.clock.fastForward(61000);
+    await expect(page.locator('#source')).toHaveText(/Updated Dec 31, 09:00 PM/);
+    expect(await page.evaluate(()=>fixtureState.calls)).toBe(2);
+    await page.evaluate(()=>{fixtureState.mode='normal';});
     await page.getByRole('button',{name:'Switch to dark theme'}).click();
     await expect(page.locator('html')).toHaveAttribute('data-clockoli-theme','dark');
     await shot('dark');
@@ -123,7 +136,7 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     await page.getByLabel('Agent',{exact:true}).selectOption('');
     await page.getByLabel('Model',{exact:true}).selectOption('');
     await expect(page.getByRole('heading',{name:'Top AI-assisted tasks'})).toBeVisible();
-    expect(await page.evaluate(()=>fixtureState.calls)).toBe(2);
+    expect(await page.evaluate(()=>fixtureState.calls)).toBe(3);
     started=performance.now();
     await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();
@@ -140,6 +153,9 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     await page.getByRole('button',{name:'Clear filters'}).click();
     await expect(page.getByRole('heading',{name:'No published AI activity for this period'})).toBeVisible();
     await shot('empty');
+    await page.goto(base+'analytics/analytics.html?fixture=loading#fixtureLoad=1');
+    await expect(page.getByRole('heading',{name:'Loading analytics'})).toBeVisible();
+    await shot('loading');
     await page.setViewportSize({width:1440,height:1000});
     await page.goto(base+'tasks/tasks.html');
     await expect(page.getByRole('link',{name:'AI Analytics',exact:true})).toHaveAttribute('href','../analytics/analytics.html');
