@@ -142,12 +142,27 @@ export function projectAI(records, human = [], namespace = '', range = null) {
     }
     return taskMap.get(key);
   };
-  const hasOperation = new Set(records.flatMap(r => r.measurements.filter(m => m.kind === 'operation').flatMap(m => m.requests)));
+  const hasOperation = new Set();
+  // A later measurement linked to an in-period request makes the turn
+  // incomplete for that metric in this period. Session counters are task-only.
+  const outside = new Map();
+  for (const record of records) {
+    for (const m of record.measurements) {
+      if (m.kind === 'session_usage') continue;
+      for (const id of m.requests) {
+        if (m.kind === 'operation') hasOperation.add(id);
+        if (range && (m.at < range.start || m.at >= range.end)) {
+          outside.set(id, (outside.get(id) ?? 0) | (m.kind === 'operation' ? 1 : 2));
+        }
+      }
+    }
+  }
   const atInRange = at => !range || (at >= range.start && at < range.end);
   for (const r of records) {
     const request = namespace + r.source_key;
     if (atInRange(r.observed)) work.push({ kind: 'request', request, agent: r.agent, tasks: r.tasks.map(index),
-      at: r.observed, end: r.observed, duration: null, point: !hasOperation.has(r.source_key) });
+      at: r.observed, end: r.observed, duration: null, point: !hasOperation.has(r.source_key),
+      ...(outside.has(r.source_key) && { outsideMeasurements: outside.get(r.source_key) }) });
     for (const m of r.measurements) {
       if (!atInRange(m.at) && !(range && m.start != null && m.start < range.end && m.at > range.start)) continue;
       const { duration, ...counters } = m.metrics;

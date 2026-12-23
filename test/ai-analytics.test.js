@@ -92,5 +92,7 @@ test('only the dedicated analytics page may request a personal read, with no tea
   assert.throws(()=>analyticsRequest(valid,{url:'https://example.com'},extension));
   assert.throws(()=>analyticsRequest({...valid,branch:'unexpected'},{url:page},extension));
   assert.throws(()=>analyticsRequest({...valid,team:true},{url:page},extension));
+  assert.deepEqual(analyticsRequest({type:valid.type,history:true},{url:page},extension,123),{start:0,end:124});
+  assert.throws(()=>analyticsRequest({...valid,history:true},{url:page},extension));
   assert.throws(()=>analyticsRequest({...valid,from:1000},{url:page},extension));
 });

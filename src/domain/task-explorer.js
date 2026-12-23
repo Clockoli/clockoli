@@ -8,17 +8,19 @@ const relations = row => row.requests ?? (row.request ? [row.request] : []);
 const verifiedAgents = new Set(['codex', 'claude', 'hermes', 'opencode']);
 export const metricOptions = [
   ['turns', 'Human turns'], ['tokens', 'Native tokens'], ['human', 'Human tracked time'],
-  ['execution', 'AI execution time'], ['tokensPerTurn', 'Tokens per turn'],
-  ['timePerTurn', 'AI execution per turn'], ['cost', 'Estimated API cost'],
+  ['execution', 'AI execution time'], ['tokensPerTurn', 'Measured tokens per turn'],
+  ['timePerTurn', 'Measured AI execution per turn'], ['cost', 'Estimated API cost'],
+  ['costPerTurn', 'Estimated API cost per turn'],
 ];
 
 export function resourceProfile(rows, human, catalog, incompleteSource = false) {
   const keys = new Set();
   rows = rows.filter(row => !row.key || !keys.has(row.key) && keys.add(row.key));
   const requests = new Set(), timed = new Set(), used = new Set(), turnModels = new Map(), grouped = new Map();
+  const hermesWorkers = new Set(), hermesParents = new Set();
   const observed = rows.filter(row => row.kind === 'request');
   for (const row of observed) if (verifiedAgents.has(row.agent)) requests.add(row.request);
-  let outsideTime = false, outsideTokens = false, partialExecution = false, missingUsage = false;
+  let partialExecution = false, missingUsage = false, outsideTime = false, outsideTokens = false;
   for (const row of rows) {
     if (row.kind === 'request') continue;
     if (row.kind === 'operation' && row.duration == null && row.interval) continue; // visual spill outside the period
@@ -26,9 +28,9 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
     if (!grouped.has(name)) grouped.set(name, []);
     grouped.get(name).push(row);
     const members = relations(row);
-    const outside = !members.length || members.some(id => !requests.has(id));
-    if (row.kind === 'session_usage' || row.kind === 'usage' && outside) outsideTokens = true;
-    if (row.kind === 'operation' && outside) outsideTime = true;
+    const incompatible = !members.length || members.some(id=>!requests.has(id));
+    if (row.duration != null && incompatible) outsideTime = true;
+    if (row.tokens != null && incompatible) outsideTokens = true;
     if (row.kind === 'session_usage') {
       missingUsage ||= row.tokens == null;
       continue;
@@ -36,7 +38,13 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
     for (const id of members) {
       if (!turnModels.has(id)) turnModels.set(id, new Set());
       turnModels.get(id).add(name);
-      if (row.duration != null) timed.add(id);
+      if (row.duration != null) {
+        timed.add(id);
+        if (row.agent === 'hermes') {
+          if (row.basis === 'derived-parent' || row.basis === 'derived-owned-parent') hermesParents.add(id);
+          else hermesWorkers.add(id);
+        }
+      }
       if (row.tokens != null) used.add(id);
     }
     partialExecution ||= row.kind === 'operation' && (row.duration == null || row.basis === 'derived-prefix');
@@ -45,10 +53,16 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
   const execution = exactSum(rows, 'duration'), tokens = exactSum(rows, 'tokens');
   const measuredRows = rows.some(row => row.kind !== 'request');
   const turns = requests.size || (observed.length || measuredRows || incompleteSource ? null : 0);
-  const incompleteTurns = incompleteSource || observed.some(row => !requests.has(row.request));
-  const partialTime = incompleteSource || partialExecution || [...requests].some(id => !timed.has(id));
-  const partialTokens = incompleteSource || missingUsage || [...requests].some(id => !used.has(id));
-  const hasCohort = turns > 0 && !incompleteTurns;
+  const unknownTurnsInScope = observed.some(row => !requests.has(row.request));
+  const incompleteTurns = incompleteSource || unknownTurnsInScope;
+  const partialTime = incompleteSource || partialExecution || [...hermesWorkers].some(id=>!hermesParents.has(id)) || observed.some(row=>row.outsideMeasurements & 1) || [...requests].some(id => !timed.has(id));
+  const partialTokens = incompleteSource || missingUsage || observed.some(row=>row.outsideMeasurements & 2) || [...requests].some(id => !used.has(id));
+  const cost = estimateCost(rows, catalog, partialTokens);
+  // A resource may cover several known turns or be a task-level session
+  // counter. Require only that its entire published cohort fits this task
+  // and period. The numerator is the same deduplicated task total as above.
+  const ratio = (value, incompatible) =>
+    turns > 0 && !unknownTurnsInScope && !incompatible && value != null ? Number(value) / turns : null;
   const attributed = new Map();
   for (const [id, names] of turnModels) {
     if (!requests.has(id) || names.size !== 1 || !timed.has(id) || !used.has(id) || partialExecution) continue;
@@ -62,9 +76,10 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
     turns: attributed.get(model) ?? null, cost: estimateCost(group, catalog),
   })).sort((a,b) => (b.tokens ?? -1n) > (a.tokens ?? -1n) ? 1 : (b.tokens ?? -1n) < (a.tokens ?? -1n) ? -1 : a.model.localeCompare(b.model));
   return { human, execution, tokens, turns, partialTime, partialTokens, incompleteTurns, models, unknownTurns,
-    tokensPerTurn: hasCohort && !outsideTokens && !partialTokens && tokens != null ? Number(tokens) / turns : null,
-    timePerTurn: hasCohort && !outsideTime && !partialTime && execution != null ? Number(execution) / turns : null,
-    cost: estimateCost(rows, catalog, partialTokens), shared: rows.some(row => row.tasks.length > 1) };
+    tokensPerTurn: ratio(tokens, outsideTokens), timePerTurn: ratio(execution, outsideTime),
+    costPerTurn: ratio(cost.value, outsideTokens),
+    hasAI: observed.length > 0 || measuredRows,
+    cost, shared: rows.some(row => row.tasks.length > 1) };
 }
 
 export function taskIdentity(url) {
@@ -118,6 +133,9 @@ export function filterProfiles(tasks, { repository = '', search = '', model = ''
 
 export const metricValue = (task, key) => key === 'cost' ? task.cost.value : task[key];
 export function metricPartial(task, key) {
+  if (key === 'tokensPerTurn') return task.partialTokens || task.incompleteTurns;
+  if (key === 'timePerTurn') return task.partialTime || task.incompleteTurns;
+  if (key === 'costPerTurn') return task.cost.state === 'partial' || task.incompleteTurns;
   return key === 'cost' ? task.cost.state === 'partial' : key === 'human' ? task.partialHuman
     : key === 'execution' ? task.partialTime : key === 'tokens' ? task.partialTokens : key === 'turns' ? task.incompleteTurns : false;
 }

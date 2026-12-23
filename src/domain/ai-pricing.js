@@ -2,7 +2,8 @@ export const pricingURL = 'https://openrouter.ai/api/v1/models';
 export const pricingOrigin = 'https://openrouter.ai/*';
 const fields = ['prompt', 'completion', 'input_cache_read', 'input_cache_write'];
 const slug = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i;
-const day = 86400000;
+const catalogTTL = 7 * 86400000;
+const retryDelay = 60 * 60000;
 
 function tokenRates(pricing) {
   return Object.fromEntries(fields.flatMap(key => {
@@ -92,22 +93,25 @@ export function estimateCost(rows, catalog, incomplete = false) {
 // The service worker supplies its disposable IndexedDB cache and existing
 // optional host grant. Only the constant public URL ever reaches the network.
 export function createPriceLoader({ read, write, allowed, fetchCatalog = fetch, now = Date.now }) {
-  let pending;
+  let pending, memory;
   async function load() {
-    const cached = await read().catch(() => null);
+    const cached = memory ?? await read().catch(() => null);
     const age = now() - (cached?.asOf ?? 0);
-    if (cached?.catalog?.length && age >= 0 && age < day) return { ...cached, status: 'ready' };
-    if (!await allowed()) return cached?.catalog?.length ? { ...cached, status: 'stale' } : { status: 'disabled' };
-    if (cached?.retryAfter > now()) return { ...cached, status: cached.catalog?.length ? 'stale' : 'unavailable' };
+    const usable = Array.isArray(cached?.catalog) && cached.catalog.length > 0 && Number.isSafeInteger(cached.asOf);
+    if (usable && age >= 0 && age < catalogTTL) return { ...cached, status: 'ready' };
+    if (!await allowed().catch(() => false)) return usable ? { ...cached, status: 'stale' } : { status: 'disabled' };
+    if (cached?.retryAfter > now()) return { ...cached, status: usable ? 'stale' : 'unavailable' };
     try {
       const response = await fetchCatalog(pricingURL, { method:'GET', credentials:'omit', redirect:'error',
         referrerPolicy:'no-referrer', signal:AbortSignal.timeout(10000) });
       if (!response.ok) throw new Error('OpenRouter unavailable');
       const next = { asOf: now(), catalog: parsePriceCatalog(await response.json()) };
+      memory = next;
       await write(next).catch(() => {});
       return { ...next, status: 'ready' };
     } catch {
-      const previous = { ...cached, retryAfter: now() + 60 * 60000 };
+      const previous = { ...(usable ? cached : {}), retryAfter: now() + retryDelay };
+      memory = previous;
       await write(previous).catch(() => {});
       return { ...previous, status: previous.catalog?.length ? 'stale' : 'unavailable' };
     }

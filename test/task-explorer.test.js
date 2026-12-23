@@ -41,7 +41,8 @@ test('boundary requests, session totals and partial execution do not produce mis
   assert.equal(result.turns,1);
   assert.equal(result.tokens,105n);
   assert.equal(result.tokensPerTurn,null);
-  assert.equal(result.timePerTurn,null);
+  assert.equal(result.timePerTurn,40);
+  assert.equal(result.partialTime,true);
   assert.equal(result.cost.state,'unavailable');
 });
 
@@ -62,7 +63,7 @@ test('catalog matches versions without batch aliases, applies supported tiers an
   near(estimateCost([write],writeRates).value,3*.01+.001+2*.03+2*.02);
 });
 
-test('public catalog uses a single anonymous request, refreshes once a day and retains stale prices on failure', async () => {
+test('public catalog uses a single anonymous request, refreshes at seven days and retains stale prices on failure', async () => {
   let calls=0, now=86400000, stored;
   const load=createPriceLoader({read:async()=>stored,write:async next=>{stored=next;},now:()=>now,
     allowed:async()=>true,fetchCatalog:async (url, options)=>{
@@ -75,9 +76,16 @@ test('public catalog uses a single anonymous request, refreshes once a day and r
     }});
   await Promise.all([load(),load()]);
   assert.equal(calls,1);
-  now+=86400001;
+  now+=7*86400000-1;
+  assert.equal((await load()).status,'ready');
+  assert.equal(calls,1);
+  now++;
   assert.equal((await load()).status,'stale');
   assert.equal((await load()).catalog.length,1);
+  assert.equal(calls,2);
+  const restarted=createPriceLoader({read:async()=>stored,write:async()=>{},now:()=>now,allowed:async()=>true,
+    fetchCatalog:async()=>{calls++;throw Error('offline');}});
+  assert.equal((await restarted()).status,'stale');
   assert.equal(calls,2);
 });
 
@@ -97,4 +105,31 @@ test('public pricing cannot be invoked by content scripts or supplied a URL or p
   assert.throws(()=>pricingRequest({...request,url:'https://example.com'},sender,origin));
   assert.throws(()=>pricingRequest(request,{url:'https://github.com/example/project/issues/12',tab:{id:1}},origin));
   assert.throws(()=>pricingRequest(request,{url:origin+'src/reports/reports.html'},origin));
+});
+
+
+test('task ratios divide deduplicated shared and session totals by all compatible confirmed turns', () => {
+  const a=usage('a','u1',[0],'openai/test',8);
+  const b=usage('b','u2',[0],'openai/test',18);
+  const profile=resourceProfile([
+    request('a',[0]),request('b',[0]),request('c',[0]),
+    a,a,{...b,requests:['a','b']},{...b,key:'session',requests:['a','b'],kind:'session_usage',tokens:'1000'},
+    {kind:'operation',request:'a',requests:['a','b'],key:'shared',tasks:[0,1],duration:'360000',basis:'shared-turn'},
+  ],0,rates);
+  assert.equal(profile.tokens,1032n);
+  assert.equal(profile.turns,3);
+  assert.equal(profile.tokensPerTurn,344);
+  assert.equal(profile.timePerTurn,120000);
+  assert.equal(profile.costPerTurn,profile.cost.value/3);
+  assert.equal(profile.partialTokens,true);
+  assert.equal(profile.partialTime,true);
+});
+
+test('task ratios reject measurements that depend on turns outside the compatible scope', ()=>{
+  const b=usage('b','b',[0],'openai/test',18);
+  const task=resourceProfile([request('a',[0]),{...b,requests:['a','outside']}],0,rates);
+  assert.equal(task.turns,1);
+  assert.equal(task.tokens,21n);
+  assert.equal(task.tokensPerTurn,null);
+  assert.equal(task.costPerTurn,null);
 });

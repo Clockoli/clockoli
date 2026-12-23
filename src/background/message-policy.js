@@ -78,11 +78,13 @@ export function taskWorkRequest(message, sender, extensionOrigin) {
   return { start: message.from, end: message.to };
 }
 
-export function analyticsRequest(message, sender, extensionOrigin) {
+export function analyticsRequest(message, sender, extensionOrigin, now = Date.now()) {
   if (message?.type !== 'LOAD_AI_ANALYTICS' ||
       assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
-      sender?.url?.split(/[?#]/, 1)[0] !== extensionOrigin + 'src/analytics/analytics.html' ||
-      Object.keys(message).sort().join(',') !== 'from,to,type' ||
+      sender?.url?.split(/[?#]/, 1)[0] !== extensionOrigin + 'src/analytics/analytics.html') throw new Error('Invalid AI analytics request');
+  const fields = Object.keys(message).sort().join(',');
+  if (fields === 'history,type' && message.history === true) return { start: 0, end: now + 1 };
+  if (fields !== 'from,to,type' ||
       !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to) ||
       message.from < 0 || message.to > 253402300799999 || message.from >= message.to ||
       message.to - message.from > 367 * 86400000) throw new Error('Invalid AI analytics request');

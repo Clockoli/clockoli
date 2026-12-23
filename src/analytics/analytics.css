@@ -39,7 +39,7 @@ body { margin:0; background: var(--soft); color: var(--ink); }
 .plot-head { padding: 15px 18px; }
 #plot-summary { font-size: 12px; margin-top: 4px; }
 #plot { margin: 0 16px; min-height: 210px; }
-.plot-frame { height: clamp(250px, 36vh, 440px); position: relative; margin: 15px 32px 61px 86px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.plot-frame { height: clamp(235px, 30vh, 350px); position: relative; margin: 15px 32px 61px 86px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .tick { position: absolute; pointer-events:none; color:var(--muted); font-size:11px; line-height: 1.15; }
 .tick-x { height: 100%; border-left: 1px solid var(--grid); }
 .tick-x span { position:absolute; top:100%; left:0; transform: translate(-50%,10px); white-space: nowrap; }
@@ -57,7 +57,7 @@ body { margin:0; background: var(--soft); color: var(--ink); }
   border-radius:50%; display:grid; place-content:center; font-size:10px; font-weight:700; box-shadow:0 1px 3px #0003;
 }
 .analytics .plot-point.partial { outline-style:dotted; }
-.analytics .plot-point.selected { outline-width:3px; outline-color:var(--fgColor-done,#8250df); background:var(--fgColor-done,#8250df); }
+.analytics .plot-point.selected { outline-width:3px; outline-color:var(--selection,var(--accent)); background:var(--selection,var(--accent)); }
 .plot-point::before { content:""; position:absolute; inset:-4px; border-radius:50%; }
 .analytics .plot-point:focus-visible { outline:3px solid var(--ink); outline-offset:3px; }
 .analytics .plot-point.cluster { width:23px; height:23px; }
@@ -107,14 +107,22 @@ body { margin:0; background: var(--soft); color: var(--ink); }
 .cluster-dialog::backdrop { background:#0006; }
 .cluster-task { display:flex; align-items:center; justify-content:space-between; gap:10px; border-bottom:1px solid var(--line); padding:6px 0; }
 .cluster-dialog > button:last-child { margin-top:10px; }
-@media (max-width: 700px) {
-  .analytics { width:calc(100% - 22px); margin:20px auto; }
-  .analytics-header,.plot-head,.plot-foot,.pricing { align-items:flex-start; flex-wrap:wrap; gap:9px; }
-  .axes label { min-width:0; flex:1; }
-  .plot-head,.plot-foot,.comparison-head { padding-inline:10px; }
-  #plot { margin-inline:7px; }
-  .plot-frame { margin-inline:68px 20px; }
-  .y-label { left:-60px; }
-  .tick-x span { font-size:10px; }
-  .filters .search-field { min-width:140px; }
-}
+
+.secondary-filter { position:relative; align-self:end; }
+.secondary-filter summary,#coverage-details summary { color:var(--muted); font-size:12px; cursor:pointer; }
+.secondary-filter summary { padding:8px 5px; }
+.secondary-filter[open] label { position:absolute; z-index:6; right:0; top:100%; min-width:170px; padding:10px; background:var(--paper); border:1px solid var(--line); border-radius:7px; }
+#coverage-details { margin-top:3px; }
+#coverage-list { margin:6px 0 3px; padding-left:17px; font-size:12px; color:var(--muted); max-height:115px; overflow:auto; }
+.plot-label { position:absolute; z-index:1; pointer-events:none; max-width:154px; width:max-content; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; line-height:1.2; background:var(--paper); padding:1px 3px; border-radius:3px; color:var(--muted); }
+.plot-label.active { color:var(--ink); font-weight:700; }
+.plot-label[data-placement=right] { left:14px; top:0; transform:translateY(-50%); }
+.plot-label[data-placement=left] { right:14px; top:0; transform:translateY(-50%); }
+.plot-label[data-placement=above] { left:0; bottom:14px; transform:translateX(-50%); }
+.plot-label[data-placement=below] { left:0; top:14px; transform:translateX(-50%); }
+.point-info { z-index:5; }
+.task-ref { display:flex; align-items:center; gap:6px; }
+.selection-id { display:inline-grid; place-content:center; min-width:16px; height:16px; border-radius:50%; background:var(--selection); color:#fff; font-size:10px; font-weight:700; }
+.compare-task a { font-size:14px; line-height:1.35; text-decoration:none; }
+.compare-task a:hover { text-decoration:underline; }
+.ratio-coverage { display:block; color:var(--muted); font-size:11px; margin-top:1px; }

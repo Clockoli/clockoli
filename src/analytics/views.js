@@ -4,9 +4,35 @@ import { button, externalLink, formatCost, formatMetric, node, pricingNote } fro
 const labels = Object.fromEntries(metricOptions);
 const colors = ['#0969da','#8250df','#09816b','#a54b0b','#bc3a78','#4d7c0f'];
 const modelColor = model => colors[Array.from(model).reduce((n,c)=>(n*31+c.codePointAt(0))>>>0,0)%colors.length];
-const axisUnit = key => ['human','execution','timePerTurn'].includes(key) ? 1000 : key === 'cost' ? .01 : 1;
+const axisUnit = key => ['human','execution','timePerTurn'].includes(key) ? 1000 : ['cost','costPerTurn'].includes(key) ? .01 : 1;
 const measuredTitle = 'Known measurements in the selected period. Additional resources may be missing.';
 const taskName = task => task.reference + ' · ' + task.title;
+const selectionColor = index => colors[(index+1)%colors.length];
+const selectionBadge = index => String(index+1);
+
+function chartLabels(frame, candidates, markers) {
+  const box=frame.getBoundingClientRect(), occupied=[...markers.map(marker=>marker.getBoundingClientRect())];
+  const intersects=(a,b)=>a.left<b.right+4&&a.right+4>b.left&&a.top<b.bottom+3&&a.bottom+3>b.top;
+  for (const {point,text,reference,active} of candidates) {
+    const label=node('span','plot-label'+(active?' active':''),text);
+    label.setAttribute('aria-hidden','true');
+    point.append(label);
+    let placed=false;
+    for (const value of new Set([text,reference])) {
+      label.textContent=value;
+      for(const placement of ['right','left','above','below']) {
+        label.dataset.placement=placement;
+        const rect=label.getBoundingClientRect();
+        if(rect.left<box.left-5||rect.right>box.right+5||rect.top<box.top-4||rect.bottom>box.bottom+4
+           ||occupied.some(other=>intersects(rect,other))) continue;
+        occupied.push(rect);placed=true;break;
+      }
+      if(placed) break;
+    }
+    if(!placed) label.remove();
+  }
+}
+
 
 function autoLog(values, unit) {
   let min=Infinity, max=0;
@@ -45,12 +71,15 @@ function tooltip(task, x, y, partial) {
 
 export function scatter(root, tasks, { x, y, scale, selected, toggle, cluster, width }) {
   const plotTasks=tasks.filter(task=>metricValue(task,x)!=null && metricValue(task,y)!=null);
-  const hidden=tasks.length-plotTasks.length;
+  const excluded=tasks.filter(task=>metricValue(task,x)==null||metricValue(task,y)==null).map(task=>({
+    task, missing:[...new Set([x,y])].filter(key=>metricValue(task,key)==null).map(key=>labels[key]),
+  }));
+  const hidden=excluded.length;
   if (!plotTasks.length) {
     root.replaceChildren(node('div','plot-empty', tasks.length
       ? 'No tasks have values for both axes. Change an axis or use the task picker.'
       : 'No GitHub tasks match this period and filters.'));
-    return {count:0,hidden,log:false};
+    return {count:0,excluded,log:false};
   }
   const xv=plotTasks.map(task=>metricValue(task,x)), yv=plotTasks.map(task=>metricValue(task,y));
   const logX=scale==='log'|| scale==='auto'&&autoLog(xv,axisUnit(x));
@@ -62,40 +91,71 @@ export function scatter(root, tasks, { x, y, scale, selected, toggle, cluster, w
   axisLines(frame,'x',x,xd);
   axisLines(frame,'y',y,yd);
   frame.append(node('div','axis-label x-label', labels[x]), node('div','axis-label y-label',labels[y]));
-  const groups=new Map(), columns=Math.max(8, Math.floor((width-115)/21)), lines=16;
+  root.replaceChildren(frame);
+  const groups=[], cells=new Map(), spacing=24;
+  const pixels=frame.getBoundingClientRect();
   for(const task of plotTasks) {
     const a=xd.position(metricValue(task,x))*100,b=yd.position(metricValue(task,y))*100;
-    const cell=Math.round(a*columns/100)+':'+Math.round(b*lines/100);
-    if (!groups.has(cell)) groups.set(cell,[]);
-    groups.get(cell).push({task,a,b});
+    const px=a*pixels.width/100,py=b*pixels.height/100;
+    const col=Math.floor(px/spacing),line=Math.floor(py/spacing);
+    let group;
+    for(let i=col-1;i<=col+1&&!group;i++) for(let j=line-1;j<=line+1&&!group;j++) {
+      group=cells.get(i+':'+j)?.find(item=>Math.hypot(item.px-px,item.py-py)<spacing);
+    }
+    if (!group) {
+      group={key:task.url,members:[],a,b,px,py};
+      const cell=col+':'+line;
+      if(!cells.has(cell)) cells.set(cell,[]);
+      cells.get(cell).push(group);
+      groups.push(group);
+    }
+    group.members.push(task);
   }
-  for(const [key, group] of groups) {
-    const {task,a,b}=group[0];
-    const multiple=group.length>1;
-    const members=group.map(point=>point.task);
-    const selectedCount=members.filter(member=>selected.includes(member.url)).length;
-    const partial=members.some(member=>metricPartial(member,x) || metricPartial(member,y));
-    const trigger=button(multiple?String(group.length):'',()=>multiple?cluster(members):toggle(task.url),
+  const candidates=[],markers=[];
+  for(const {key,members,a,b} of groups) {
+    const [task]=members, multiple=members.length>1;
+    const chosen=members.map(member=>selected.indexOf(member.url)).filter(index=>index>=0).sort((a,b)=>a-b);
+    const selectedCount=chosen.length;
+    const partial=members.some(member=>metricPartial(member,x)||metricPartial(member,y));
+    const mark=selectedCount===1?selectionBadge(chosen[0]):multiple?String(members.length):'';
+    const trigger=button(mark,()=>multiple?cluster(members):toggle(task.url),
       'plot-point'+(multiple?' cluster':'')+(selectedCount?' selected':'')+(partial?' partial':''));
-    trigger.dataset.point=multiple?key:task.url;
-    trigger.setAttribute('aria-label',multiple?group.length+' overlapping tasks, '+selectedCount+' selected':taskName(task));
+    trigger.dataset.point=multiple?'cluster:'+key:task.url;
+    trigger.setAttribute('aria-label',multiple?members.length+' overlapping tasks, '+selectedCount+' selected':taskName(task));
+    if (selectedCount) trigger.style.setProperty('--selection',selectionColor(chosen[0]));
     if (multiple) trigger.setAttribute('aria-haspopup','dialog');
     else trigger.setAttribute('aria-pressed',String(Boolean(selectedCount)));
     const point=node('div','point-wrap'+(a>72?' align-right':'')+(b>64?' place-below':''));
     place(point,a,b);
-    point.append(trigger,multiple?node('div','point-info',group.length+' tasks at this position. Open to inspect them.'):tooltip(task,x,y,partial));
+    if(multiple) {
+      const pop=node('div','point-info');
+      pop.append(node('strong','',members.length+' tasks at this position'));
+      for(const member of members.slice(0,4)) pop.append(node('span','',taskName(member)));
+      if(members.length>4) pop.append(node('span','', 'Open to see every task'));
+      point.append(trigger,pop);
+    } else point.append(trigger,tooltip(task,x,y,partial));
     frame.append(point);
+    markers.push(trigger);
+    if (selectedCount || groups.length<=9) {
+      const names=selectedCount?chosen.map(index=>members.find(member=>member.url===selected[index])).filter(Boolean):members;
+      const short=names.length===1 ? taskName(names[0]) : names.length>1&&selectedCount
+        ? names.map((member,i)=>selectionBadge(chosen[i])+' '+member.reference).join(' · ') : members.length+' tasks';
+      const reference=names.length===1?names[0].reference:short;
+      candidates.push({point,text:short,reference,active:Boolean(selectedCount)});
+    }
   }
-  root.replaceChildren(frame);
+  chartLabels(frame,candidates.sort((a,b)=>Number(b.active)-Number(a.active)),markers);
   const log=[logX?'X':null,logY?'Y':null].filter(Boolean).join(' and ');
-  return {count:plotTasks.length,hidden,log};
+  return {count:plotTasks.length,excluded,log};
 }
 
 function metricDetail(profile,key) {
   if (key==='cost') return pricingNote(profile.cost);
+  if (['tokensPerTurn','timePerTurn','costPerTurn'].includes(key)) {
+    if (profile[key]==null) return 'The corresponding resources and confirmed turns must have compatible task and date scopes.';
+    return 'Measured task resources ÷ '+profile.turns+' confirmed turns in this scope.';
+  }
   if (metricPartial(profile,key)) return measuredTitle;
-  if ((key==='tokensPerTurn'||key==='timePerTurn') && profile[key]==null)
-    return 'This ratio needs compatible, measured resources for the same published human turns.';
   if (key==='turns' && profile.turns==null) return 'No verifiable user observations in this period.';
   return '';
 }
@@ -156,7 +216,10 @@ export function comparison(root, tasks, { remove, clear, period }) {
     const th=node('th');
     const selected=node('div','compare-task');
     const name=externalLink(task.title,task.url);
-    selected.append(node('span','task-ref',task.repository+' · '+task.reference), name);
+    const id=node('span','selection-id',selectionBadge(i));id.style.setProperty('--selection',selectionColor(i));
+    name.title=task.title;
+    const identity=node('span','task-ref');identity.append(id,document.createTextNode(task.reference+' · '+task.repository));
+    selected.append(identity, name);
     const close=button('×',()=>remove(task.url),'remove');
     close.setAttribute('aria-label','Remove '+task.title);
     if (i===0 && tasks.length>1) selected.append(node('small','','Reference'));
@@ -174,6 +237,8 @@ export function comparison(root, tasks, { remove, clear, period }) {
       const metric=metricValue(task,key), cell=node('td'), approximate=metricPartial(task,key) && metric!=null;
       const display=key==='cost'?formatCost(task.cost):formatMetric(metric,key,key==='tokens'||key==='tokensPerTurn');
       cell.append(node('span','comparison-value',display+(approximate && key!=='cost'?' *':'')));
+      if(metric!=null && ['tokensPerTurn','timePerTurn','costPerTurn'].includes(key))
+        cell.append(node('small','ratio-coverage',task.turns+' confirmed turns'+(approximate?' · partial':'')));
       cell.title=[valueTitle(metric,key),metricDetail(task,key)].filter(Boolean).join('. ');
       if (metric!=null && max>0 && tasks.length>1) {
         const track=node('span','bar'), amount=node('i');

@@ -67,4 +67,3 @@ button.work-open:hover { text-decoration: underline; }
 .work-profile .model-breakdown p { color:var(--fgColor-muted,#59636e); font-size:11px; }
 .work-profile .model-dot { display:inline-block; width:6px; height:6px; margin-right:4px; border-radius:50%; }
 .work-profile .profile-pricing { margin-top:8px; }
-@media (max-width:415px) { .profile-metrics { grid-template-columns:1fr; } }

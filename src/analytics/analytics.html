@@ -43,7 +43,7 @@
       <label id="to-field" hidden>Through<input name="to" type="date"></label>
       <label>Repository<select name="repository" aria-label="Repository"></select></label>
       <label class="search-field">Find a task<input name="search" type="search" placeholder="Title or #number"></label>
-      <label class="model-field">Model<select name="model" aria-label="Model"></select></label>
+      <details class="secondary-filter"><summary>Model filter</summary><label>Model<select name="model" aria-label="Model"></select></label></details>
     </form>
     <p id="notice" role="status" hidden></p>
     <section class="explorer" aria-labelledby="plot-title">
@@ -57,7 +57,7 @@
       </header>
       <div id="plot" aria-busy="true"></div>
       <footer class="plot-foot">
-        <div><p id="plot-note"></p><p id="scale-note"></p></div>
+        <div><p id="plot-note"></p><details id="coverage-details" hidden><summary>Chart coverage</summary><ul id="coverage-list"></ul></details><p id="scale-note"></p></div>
         <div class="picker"><label for="pick-task">Select a task</label><select id="pick-task"></select><button id="pick-add" type="button">Add</button></div>
       </footer>
     </section>

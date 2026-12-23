@@ -9,6 +9,7 @@ const plot=document.querySelector('#plot'), notice=document.querySelector('#noti
 const source=document.querySelector('#source'), refresh=document.querySelector('#refresh');
 const axisX=document.querySelector('#axis-x'), axisY=document.querySelector('#axis-y'), scale=document.querySelector('#axis-scale');
 const picker=document.querySelector('#pick-task'), add=document.querySelector('#pick-add');
+const coverageDetails=document.querySelector('#coverage-details'), coverageList=document.querySelector('#coverage-list');
 const enablePrices=document.querySelector('#enable-prices'), pricingDate=document.querySelector('#pricing-date');
 const route=new URLSearchParams(location.hash.slice(1));
 const initialTask=taskIdentity(route.get('task'))?.url;
@@ -27,6 +28,7 @@ function readPeriod() {
     document.querySelector('#'+name+'-field').hidden=fields.preset.value!=='custom';
     if(fields.preset.value!=='custom') fields[name].value=period[name];
   }
+  if (fields.preset.value==='history') return {history:true,label:'All recorded history · Available in Git'};
   const range=dateWindow(period,utc);
   if(range) return {...range,label:period.from+' – '+period.to+' · '+(utc?'UTC':'Local time')};
   return null;
@@ -34,11 +36,12 @@ function readPeriod() {
 
 function plotStatus(text) {
   plot.replaceChildren(node('div','plot-empty',text));
+  coverageDetails.hidden=true;
   for(const id of ['plot-summary','plot-note','scale-note']) document.querySelector('#'+id).textContent='';
 }
 
 function draw() {
-  if(!dataset || !loadedRange || activeRange?.start!==loadedRange.start || activeRange?.end!==loadedRange.end) {
+  if(!dataset || !loadedRange || activeRange?.history!==loadedRange.history || !loadedRange.history && (activeRange?.start!==loadedRange.start || activeRange?.end!==loadedRange.end)) {
     plotStatus(failed?'Task data is unavailable for this period. Try Refresh.':'Reading confirmed work from Git…');
     comparison(document.querySelector('#comparison'),[],{});
     picker.replaceChildren();
@@ -51,6 +54,7 @@ function draw() {
   if (ui.model && !models.includes(ui.model)) ui.model='';
   option(fields.repository,[['','All repositories'],...[...repositories].sort()],ui.repository);
   option(fields.model,[['','All models'],...models.map(model=>[model,modelLabel(model)])],ui.model);
+  form.querySelector('.secondary-filter summary').textContent=ui.model?'Model · '+modelLabel(ui.model):'Model filter';
   const visible=filterProfiles(profiles,ui);
   const selected=ui.selected.map(url=>profiles.find(task=>task.url===url)).filter(Boolean);
   const choices=visible.filter(task=>!ui.selected.includes(task.url));
@@ -61,9 +65,14 @@ function draw() {
   else {
     const result=scatter(plot,visible,{...ui,toggle,cluster:openCluster,width:plot.clientWidth});
     document.querySelector('#plot-summary').textContent=result.count+' of '+visible.length+' tasks plotted';
-    document.querySelector('#plot-note').textContent=result.hidden
-      ? result.hidden+' '+(result.hidden===1?'task is':'tasks are')+' missing an axis value. Find them in the task picker.'
-      : result.count?'Select a point to compare. Dotted rings indicate partial values.':'';
+    const noAI=result.excluded.filter(({task})=>!task.hasAI).length;
+    const unmeasured=result.excluded.length-noAI;
+    document.querySelector('#plot-note').textContent=[
+      noAI ? noAI+' without observed AI' : '', unmeasured ? unmeasured+' missing an axis measurement' : '',
+    ].filter(Boolean).join(' · ') || 'Select a point to compare.';
+    coverageDetails.hidden=!result.excluded.length;
+    coverageList.replaceChildren(...result.excluded.map(({task,missing})=>node('li','',
+      task.reference+' · '+task.title+' — '+(task.hasAI?missing.join(', ')+' unavailable':'No observed AI in this scope'))));
     document.querySelector('#scale-note').textContent=result.log ? result.log+' axis uses logarithmic spacing. Measured zero stays visible.' : '';
   }
   comparison(document.querySelector('#comparison'), selected,{
@@ -153,11 +162,12 @@ async function load() {
   failed=false;
   status();draw();
   try {
-    const result=await send({type:'LOAD_AI_ANALYTICS',from:range.start,to:range.end});
+    const query=range.history ? {history:true} : {from:range.start,to:range.end};
+    const result=await send({type:'LOAD_AI_ANALYTICS',...query});
     if(token!==generation) return;
     if (!result?.ok) throw new Error('Git refresh unavailable');
     dataset=result.data??{tasks:[],work:[],configured:false};
-    loadedRange=range;
+    loadedRange=range.history ? {...range,start:dataset.from??0,end:dataset.to??Date.now()+1} : range;
     recompute();
   } catch {
     if(token!==generation) return;
@@ -212,7 +222,7 @@ new ResizeObserver(()=>{
 async function initialize() {
   option(axisX,metricOptions,ui.x);
   option(axisY,metricOptions,ui.y);
-  option(fields.preset,presets,'last30');
+  option(fields.preset,[...presets.slice(0,-1),['history','All recorded history'],presets.at(-1)],'last30');
   try {
     const prefs=await send({type:'GET_LOCAL_PREFERENCES'});
     utc=route.get('basis')!=='local'&&prefs?.data?.reportingUtc===true;

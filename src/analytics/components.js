@@ -33,7 +33,7 @@ function time(value) {
 
 export function formatMetric(value, metric, compact = false) {
   if (value == null) return '—';
-  if (metric === 'cost') {
+  if (metric === 'cost' || metric === 'costPerTurn') {
     if (value > 0 && value < 0.01) return '<$0.01';
     return dollars.format(value);
   }

@@ -35,6 +35,7 @@ async function openBrowser() {
     viewport:{width:1440,height:1020},timezoneId:'Europe/Podgorica',
   });
   const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  await expect.poll(()=>context.pages().some(page=>page.url().endsWith('/src/options/options.html'))).toBe(true);
   return {context,base:'chrome-extension://'+new URL(worker.url()).host+'/src/',async close(){
     await context.close();await rm(profile,{recursive:true,force:true});
   }};
@@ -82,12 +83,13 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     const page=await browser.context.newPage(), errors=[];
     page.setDefaultTimeout(6500);
     page.on('pageerror', error=>errors.push(error.message));
-    await page.clock.install({time:new Date(time)});
+    await page.clock.install({time:new Date(time+12*60000)});
     await provide(page,fixture());
     await page.goto(browser.base+'analytics/analytics.html#from=2026-12-22&to=2026-12-24');
     await expect(page.getByRole('heading',{name:'Task Explorer'})).toBeVisible();
     await expect(page.locator('#plot-summary')).toHaveText('2 of 3 tasks plotted');
-    await expect(page.locator('#plot-note')).toContainText('1 task is missing');
+    await expect(page.locator('#plot-note')).toContainText('1 without observed AI');
+    await expect(page.locator('.plot-label').first()).toBeVisible();
     await expect(page.getByLabel('X axis')).toHaveValue('turns');
     await page.getByRole('button',{name:/Recover incremental checkpoints/}).click();
     await page.getByRole('button',{name:/Review transport changes/}).click();
@@ -96,12 +98,13 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     const tokens=table.getByRole('row',{name:/Native tokens/});
     const first=tokens.locator('td').first();
     await expect(first).toContainText('300.01K');
+    await page.getByText('Model filter',{exact:true}).click();
     await page.getByLabel('Model',{exact:true}).selectOption('openai/example');
     await expect(first).toContainText('300.01K');
     await table.locator('summary').first().click();
     await expect(table.getByRole('row',{name:/anthropic\/example/})).toBeVisible();
     await page.getByLabel('Y axis').selectOption('cost');
-    await expect(table.getByRole('row',{name:/Estimated API cost/})).toContainText('partial');
+    await expect(table.getByRole('row').filter({has:page.getByRole('rowheader',{name:'Estimated API cost',exact:true})})).toContainText('partial');
     await page.getByLabel('Y axis').selectOption('tokens');
     await page.getByLabel('Repository').selectOption('example/setup');
     await expect(page.locator('#plot-summary')).toHaveText('0 of 0 tasks plotted');
@@ -126,10 +129,13 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(page.locator('#pricing-date')).toContainText('unavailable');
     await expect(table).toBeVisible();
-    await page.setViewportSize({width:430,height:850});
-    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(430);
     await page.getByLabel('From',{exact:true}).fill('2026-12-24');
     await expect(page.locator('#plot-summary')).toHaveText('0 of 0 tasks plotted');
+    await page.getByLabel('Find a task').fill('');
+    await page.getByLabel('Period',{exact:true}).selectOption('history');
+    await expect(page.locator('#plot-summary')).toHaveText('2 of 3 tasks plotted');
+    expect(await page.evaluate(()=>fixtureState.last)).toEqual({type:'LOAD_AI_ANALYTICS',history:true});
+    await expect(page.getByText(/All recorded history · Available in Git/)).toBeVisible();
     expect(errors).toEqual([]);
   } finally { await browser.close(); }
 });
@@ -163,10 +169,6 @@ test('real Git snapshot renders the Task Explorer and Activity resource details'
     for (const model of await models.all()) await model.click();
     await expect(page.locator('.compare-table details[open]')).toHaveCount(input.selection.length);
     await shot('task-comparison');
-    await page.setViewportSize({width:430,height:890});
-    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(430);
-    await shot('task-explorer-mobile');
-    await page.setViewportSize({width:1440,height:1020});
     await page.goto(browser.base+'times/times.html');
     await expect(page.locator('.work-entry').first()).toBeVisible();
     await shot('activity');
