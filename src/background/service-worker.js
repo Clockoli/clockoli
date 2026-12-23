@@ -1992,7 +1992,7 @@ async function handle(message, sender) {
     try {
       if (pendingPull) await pendingPull.catch(() => {});
       const result = await store.clearLocalCache();
-      await gitAI.clear();
+      await gitAI.clear().catch(() => {});
       destinationValidationCache.clear();
       return result;
     } finally {

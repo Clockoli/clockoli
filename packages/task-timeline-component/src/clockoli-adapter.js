@@ -473,7 +473,7 @@
       timeline.interactionPausedRunning = false;
       if (task) timeline.runningTimer = setInterval(() => timeline._tickRunningTask?.(), 1_000);
       timeline._renderAll?.({ invalidateRulerScales: false });
-      styleTasks();
+      styleTasks(workView);
       renderActions();
     }
 
@@ -540,7 +540,7 @@
       task.end = state.rollbackBefore.end;
       timeline.tasks.sort((left, right) => left.start - right.start || left.end - right.end);
       timeline._renderAll();
-      styleTasks();
+      styleTasks(workView);
     }
 
     const now = Number(initialProps.now) || Date.now();
@@ -615,7 +615,7 @@
         const state = { event, rollbackBefore: event.before, rejected: false, historyEntry };
         states.push(state);
         editStates.set(edit.id, states);
-        styleTasks();
+        styleTasks(workView);
         void Promise.resolve().then(() => props.onEditCommit(edit))
           .then(value => {
             if (value === false) throw new Error('edit callback rejected operation');
@@ -632,7 +632,7 @@
               editStates.delete(edit.id);
             } else pendingEdits.set(edit.id, remaining);
             if (!destroyed) {
-              styleTasks();
+              styleTasks(workView);
               scheduleDeferredFlush();
               resumePendingResize();
             }
@@ -933,7 +933,7 @@
       return svg;
     }
 
-    function styleTasks() {
+    function styleTasks(activeWork) {
       if (destroyed) return;
       for (const element of timeline.shadow.querySelectorAll('.task[data-task-key], .calendar-task[data-task-key]')) {
         const item = sourceItem(element.dataset.taskKey);
@@ -1021,7 +1021,7 @@
         }
       }
       if (typeof renderEmptyCalendarDays === 'function') renderEmptyCalendarDays();
-      workView?.render(timeline, resolveColor, sourceItem);
+      activeWork?.render(timeline, resolveColor, sourceItem);
     }
 
     function resizeDescription(field) {
@@ -1280,7 +1280,7 @@
     timeline.shadow.addEventListener('pointerdown', permissionEvent, true);
     timeline.shadow.addEventListener('keydown', permissionEvent, true);
     timeline.viewport.addEventListener('scroll', () => {
-      styleTasks();
+      styleTasks(workView);
       if (!suppressViewportScroll) notifyView();
     }, { passive: true });
     if (props.weeklyCalendar) {
@@ -1297,7 +1297,7 @@
     detailsObserver.observe(timeline.detailsInfo, { childList: true, subtree: true });
     hydrateExternalState();
     applyView(initialProps.view);
-    styleTasks();
+    styleTasks(workView);
     requestAnimationFrame(() => { suppressViewportScroll = false; });
 
     // The component first draws before the page settles (998px, then 1000px) and relied on a
@@ -1334,7 +1334,7 @@
       timeline._renderAll({ invalidateRulerScales: false });
       timeline._setScrollLeft(timeline.timeToX(center) - timeline._viewportWidthNow() / 2);
       timeline._updateTimelineMeta();
-      styleTasks();
+      styleTasks(workView);
     }
 
     function scheduleResize() {
@@ -1431,7 +1431,7 @@
         // the user was actually viewing, not the clamped pixel scroll value.
         timeline._setScrollLeft(timeline.timeToX(anchorTime) - previousWidth / 2);
       }
-      styleTasks();
+      styleTasks(workView);
       requestAnimationFrame(() => { suppressViewportScroll = false; });
     }
 
@@ -1514,7 +1514,7 @@
           viewport.scrollLeft = Math.max(0, metrics.timeAxisWidth + (dayIndex + 0.5) * metrics.dayWidth - viewport.clientWidth / 2);
           timeline.calendarCanvas.style.setProperty('--clockoli-calendar-scroll-left', `${viewport.scrollLeft}px`);
         }
-        styleTasks();
+        styleTasks(workView);
       },
       getViewMode() { return timeline.getViewMode(); },
       captureCalendarScroll() {
@@ -1532,7 +1532,7 @@
       setTaskWork(view) {
         workView = view;
         timeline.detailsInfo.querySelector('.work-open')?.remove();
-        styleTasks();
+        styleTasks(workView);
         renderActions();
       },
       __timeline: timeline,

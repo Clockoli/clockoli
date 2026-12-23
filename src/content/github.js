@@ -87,7 +87,7 @@
   }
   let timelineInstance = null;
   let taskWorkView = null;
-  if (timesMode) globalThis.addEventListener('clockoli:task-work', event => {
+  if (timesMode) globalThis.addEventListener?.('clockoli:task-work', event => {
     taskWorkView = event.detail;
     timelineInstance?.setTaskWork(taskWorkView);
   });
@@ -1173,7 +1173,7 @@
       selectedTimesCalendarLoadingId = null;
     }
     const nextWeek = weekWindow(range.start).start;
-    if (timesMode) window.dispatchEvent(new CustomEvent('clockoli:task-work-range', { detail: range }));
+    if (timesMode) globalThis.dispatchEvent?.(new CustomEvent('clockoli:task-work-range', { detail: range }));
     (timesMode ? shadow : shadow)?.querySelector('.timeline-edit-error')?.remove();
     const previousWeek = selectedWeekStart;
     const previousActivityView = activityTimelineView, previousTimelineView = timelineView;
