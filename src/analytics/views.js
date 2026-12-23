@@ -132,11 +132,11 @@ function taskTable(ctx, compact = false) {
 function distribution(ctx) {
   const controls=node('div','inline-controls');
   const model=ctx.ui.distribution==='model';
-  const metric=ctx.ui.distributionMetric==='requests' && model?'duration':ctx.ui.distributionMetric;
+  const metric=ctx.ui.distributionMetric;
   controls.append(choice('Group',[['agent','Agents'],['model','Models']],ctx.ui.distribution,value=>settings(ctx,'distribution',value)));
-  controls.append(choice('Rank by',[['duration','Execution'],['tokens','Native tokens'],...(!model?[['requests','Requests']]:[])],metric,
+  controls.append(choice('Rank by',[['duration','Execution'],['tokens','Native tokens'],['requests','Requests']],metric,
     value=>settings(ctx,'distributionMetric',value)));
-  const root=panel('Resource distribution','Compare where confirmed AI resources went.',controls);
+  const root=panel('Resource distribution',model&&metric==='requests'?'Requests can appear under more than one model.':'Compare where confirmed AI resources went.',controls);
   root.append(ranking(model?ctx.models:ctx.agents,metric,{model}));
   root.append(button('Explore agents & models',()=>ctx.go('agents'),'text-button'));
   return root;

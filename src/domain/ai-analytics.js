@@ -83,7 +83,9 @@ export function analyticsScope(data, range, filters = {}) {
   const workPool = filters.task && taskIndex ? taskIndex.work.get(filters.task) ?? [] : work;
   const humanPool = filters.task && taskIndex ? taskIndex.human.get(filters.task) ?? [] : human;
   const broad = workPool.filter(row => row.tasks.some(i => indices.has(i)));
-  const rows = filterWork(inRange(broad, range.start, range.end), filters.agent, filters.model)
+  const periodRows = inRange(broad, range.start, range.end);
+  const observedRequests = new Set(periodRows.filter(row => row.kind === 'request').map(row => row.request));
+  const rows = filterWork(periodRows, filters.agent, filters.model)
     .filter(row => !filters.model || row.kind !== 'request')
     .map(row => ({ ...row, tasks: row.tasks.filter(id => indices.has(id)) }));
   const tracked = humanPool.filter(row => indices.has(row.task) && row.end > range.start && row.start < range.end)
@@ -105,7 +107,7 @@ export function analyticsScope(data, range, filters = {}) {
   const namedAgents = new Set(rows.map(row => row.agent));
   const individualElapsed = [...group(timed,row => row.owner).values()]
     .reduce((sum, items) => sum + length(union(items.map(intervalOf))), 0);
-  return { rows, tracked, stats, assisted, eligible, namedAgents, namedModels:resolvedModels(rows),
+  return { rows, tracked, stats, assisted, eligible, observedRequests, namedAgents, namedModels:resolvedModels(rows),
     humanTime: available ? humanRecorded : null, comparableHuman: available ? humanTime : null,
     humanOverlap: available && spans.length ? humanOverlap : null,
     overlap: { any: available && spans.length ? length(anySpans) : null, same: available && spans.length ? length(union(sameSpans)) : null },
@@ -154,16 +156,18 @@ export function breakdown(scoped, dataset, dimension) {
     const stats = summarize(items);
     const taskCount = new Set(items.flatMap(r=>r.tasks.map(id=>taskKey(dataset.tasks[id])))).size;
     const native = items.filter(row => row.kind === 'usage' && !(row.requests?.length > 1) && row.tokens != null);
-    const starts = new Set(items.filter(r=>r.kind === 'request').map(r=>r.request));
-    const durations = [...group(items.filter(row=>row.kind === 'operation' && row.duration != null && intervalOf(row) &&
-      !(row.requests?.length > 1) && starts.has(row.request)),row=>row.request).values()]
-      .map(records=>length(union(records.map(intervalOf)))).sort((a,b)=>a-b);
-    // Use only requests with matched evidence on both sides of a per-request calculation.
+    const timed = items.filter(row => row.kind === 'operation' && row.duration != null && intervalOf(row) &&
+      !(row.requests?.length > 1) && scoped.observedRequests?.has(row.request));
+    const timedRows = new Set(timed);
+    const byRequest = group(timed,row=>row.request);
+    const durations = [...byRequest.values()].map(records=>length(union(records.map(intervalOf)))).sort((a,b)=>a-b);
+    // Compatible populations must contain the same request IDs. Do not
+    // transfer task-wide, shared, or anonymous session usage into the cohort.
     const totalsByRequest = group(native,row=>row.request);
-    const comparable = native.length && durations.length && totalsByRequest.size === durations.length &&
-      items.every(row=>row.kind !== 'session_usage' && !(row.requests?.length > 1)) &&
-      [...totalsByRequest.keys()].every(request=>items.some(row=>row.request===request && row.kind==='operation' && row.duration!=null && starts.has(request)) &&
-        items.some(row=>row.request===request && row.kind==='operation' && row.duration!=null && intervalOf(row)));
+    const comparable = byRequest.size > 0 && totalsByRequest.size === byRequest.size &&
+      [...totalsByRequest.keys()].every(request=>byRequest.has(request)) &&
+      items.every(row=>row.kind !== 'session_usage' && !(row.requests?.length > 1) &&
+        (row.kind !== 'operation' || row.duration == null || timedRows.has(row)));
     const tokens = comparable ? summarize(native).tokens : null;
     const percentile = pct => durations.length ? durations[Math.ceil(durations.length*pct)-1] : null;
     return {key, rows:items, stats, taskCount, agents:new Set(items.map(r=>r.agent)), models:resolvedModels(items),

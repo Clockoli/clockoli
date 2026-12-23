@@ -72,8 +72,8 @@ body { margin:0; background:var(--bgColor-muted); color:var(--fgColor-default); 
 .swatch { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:5px; background:var(--series,var(--execution-color)); }
 .chart-scroll,.table-scroll,.timeline-scroll,.heat-scroll { overflow:auto; max-width:100%; }
 .chart-scroll:focus-visible,.table-scroll:focus-visible { outline-offset:-2px!important; }
-.bar-chart { display:grid; grid-template-columns:52px minmax(var(--chart-width),1fr); align-items:start; font-variant-numeric:tabular-nums; }
-.chart-axis { height:154px; display:flex; flex-direction:column; justify-content:space-between; color:var(--fgColor-muted); font-size:11px; padding-right:9px; text-align:right; }
+.bar-chart { display:grid; grid-template-columns:58px minmax(var(--chart-width),1fr); align-items:start; font-variant-numeric:tabular-nums; }
+.chart-axis { white-space:nowrap; height:154px; display:flex; flex-direction:column; justify-content:space-between; color:var(--fgColor-muted); font-size:11px; padding-right:9px; text-align:right; }
 .chart-body { display:grid; grid-template-columns:repeat(var(--columns),minmax(0,1fr)); gap:3px; }
 .chart-bucket { min-width:0; text-align:center; }
 .chart-plot { min-height:154px; height:154px; display:flex; justify-content:center; align-items:end; gap:2px; background:repeating-linear-gradient(to top,var(--borderColor-muted) 0 1px,transparent 1px 25%); }
