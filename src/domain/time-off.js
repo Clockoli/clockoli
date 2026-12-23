@@ -50,7 +50,6 @@ export function classifyTimeOffRecords(records, configsByDestination, now = new 
       ...record,
       isTimeOff: true,
       isPlannedTimeOff: new Date(record.endedAt).getTime() > instant,
-      metadata: { ...(record.metadata ?? {}), billable: true },
     };
   });
 }
@@ -188,11 +187,12 @@ export function findTimeOffStart(date, durationSeconds, timezone, occupied = [])
 export function normalizeTimeOffChange(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid time off change.');
   const { taskUrl, taskTitle = '', description = '', groupId = null, previous = [], days,
-    timezone = null, singleDayDeletion = false, bulkDayDeletion = false } = value;
+    billable = true, timezone = null, singleDayDeletion = false, bulkDayDeletion = false } = value;
   const url = normalizeTaskUrl(taskUrl);
   if (typeof taskTitle !== 'string' || taskTitle.length > 500
       || typeof description !== 'string' || description.length > 2000
       || (groupId !== null && (typeof groupId !== 'string' || !GROUP_RE.test(groupId)))
+      || typeof billable !== 'boolean'
       || typeof singleDayDeletion !== 'boolean' || typeof bulkDayDeletion !== 'boolean') {
     throw new Error('Invalid time off task or group.');
   }
@@ -216,7 +216,7 @@ export function normalizeTimeOffChange(value) {
           && (typeof item.groupId !== 'string' || !GROUP_RE.test(item.groupId)))))) {
     throw new Error('Bulk time off deletion needs original records with their task URLs and group IDs.');
   }
-  return { taskUrl: url, taskTitle, description, groupId, singleDayDeletion, bulkDayDeletion,
+  return { taskUrl: url, taskTitle, description, groupId, billable, singleDayDeletion, bulkDayDeletion,
     timezone: timezone === null ? null : normalizeTimezone(timezone),
     previous: previous.map(item => ({
       id: item.id, date: item.date, startedAt: item.startedAt,

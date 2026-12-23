@@ -4753,6 +4753,29 @@
       box-shadow: none !important;
     }
     .calendar-task.selected, .calendar-task.focused:not(.selected) { outline-color: var(--focus-outlineColor, var(--ck-focus, #0969da)); }
+    .task.clockoli-unbilled, .calendar-task.clockoli-unbilled {
+      container-name: clockoli-unbilled;
+    }
+    .clockoli-unbilled-stripes {
+      position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+      background-image: repeating-linear-gradient(135deg, transparent 0 5px,
+        color-mix(in srgb, var(--tt-text) 16%, transparent) 5px 7px);
+      mask-image: linear-gradient(transparent 30%, black);
+    }
+    .task.clockoli-unbilled { container-type: inline-size; }
+    .clockoli-unbilled-badge {
+      position: absolute; inset: 2px 2px auto auto; max-width: calc(100% - 4px);
+      box-sizing: border-box; overflow: hidden; padding: 0 3px; border-radius: 3px;
+      background: var(--tt-panel); color: var(--tt-text); font: 600 10px/13px system-ui;
+      white-space: nowrap; pointer-events: none;
+    }
+    .clockoli-unbilled-badge-short { display: none; }
+    .clockoli-unbilled .task-main, .clockoli-unbilled .calendar-task-name { padding-right: 69px; }
+    @container clockoli-unbilled (max-width: 108px) {
+      .clockoli-unbilled-badge-full { display: none; }
+      .clockoli-unbilled-badge-short { display: inline; }
+      .clockoli-unbilled .task-main, .clockoli-unbilled .calendar-task-name { padding-right: 23px; }
+    }
     /* The vendored component is hash-pinned, so Primer type and shape are applied here. */
     .domain-start, .domain-end, .calendar-toolbar-title, .day-band, .history-button, .calendar-task-name, .task-name, .edit-clock .kind, .calendar-edit-clock .kind { font-weight: 600; }
     .calendar-nav button, .calendar-day-header, .calendar-row-name, .calendar-edit-clock, .tracked, .edit-guide-label, .row-label, .day-tracked, .edit-clock, .details-label { font-size: 12px; font-weight: 600; }
@@ -5498,6 +5521,36 @@
       if (destroyed) return;
       for (const element of timeline.shadow.querySelectorAll('.task[data-task-key], .calendar-task[data-task-key]')) {
         const item = sourceItem(element.dataset.taskKey);
+        const unbilled = item?.billable === false;
+        element.classList.toggle('clockoli-unbilled', unbilled);
+        const label = element.getAttribute('aria-label') ?? '';
+        const suffix = ', Non-billable';
+        if (unbilled && !label.endsWith(suffix)) element.setAttribute('aria-label', label + suffix);
+        if (!unbilled && label.endsWith(suffix)) element.setAttribute('aria-label', label.slice(0, -suffix.length));
+        const stripes = element.querySelector('.clockoli-unbilled-stripes');
+        if (!unbilled) stripes?.remove();
+        else if (!stripes) {
+          const pattern = document.createElement('span');
+          pattern.className = 'clockoli-unbilled-stripes';
+          pattern.setAttribute('aria-hidden', 'true');
+          element.prepend(pattern);
+        }
+        const badge = element.querySelector('.clockoli-unbilled-badge');
+        if (!unbilled) badge?.remove();
+        else if (!badge) {
+          const marker = document.createElement('span');
+          marker.className = 'clockoli-unbilled-badge';
+          marker.title = 'Non-billable';
+          marker.setAttribute('aria-hidden', 'true');
+          const full = document.createElement('span');
+          full.className = 'clockoli-unbilled-badge-full';
+          full.textContent = 'Non-billable';
+          const short = document.createElement('span');
+          short.className = 'clockoli-unbilled-badge-short';
+          short.textContent = 'NB';
+          marker.append(full, short);
+          element.append(marker);
+        }
         element.style.setProperty('--clockoli-task-color', resolveColor(item || { id: element.dataset.taskKey }));
         if (element.classList.contains('task')) {
           const viewportRect = timeline.viewport.getBoundingClientRect();
@@ -5609,7 +5662,7 @@
       const label = `${values[0]} – ${values[1]} · ${values[2]}`;
       if (time.textContent !== label) time.textContent = label;
       if (workView && !primary.querySelector('.work-open')) {
-        const details = workView.details(item.url);
+        const details = workView.details(item.url, item.destinationId);
         if (details) primary.append(details);
       }
     }

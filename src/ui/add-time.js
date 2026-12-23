@@ -202,7 +202,7 @@ export function mountAddTime(button, { send, onAdded = () => location.reload(), 
   let lastSearch = '', searchIncomplete = false, catalogLoaded = false, editing = null, showRepository = false;
   let defaultStart = '', defaultDate = '', startEdited = false, dateEdited = false, endDateManuallyEdited = false;
   let editStartInstant = null, editEndInstant = null, endShifted = false;
-  let ptoLookupUrl = '', ptoStatus = null, ptoLookupRequest = 0, previousNonBillable = null;
+  let ptoLookupUrl = '', ptoStatus = null, ptoLookupRequest = 0;
   const ptoIsSelected = () => Boolean(
     (ptoStatus?.isTimeOff && ptoStatus.taskUrl === taskIdentity()?.taskUrl)
     || (editing?.entry?.isTimeOff === true && editing.entry.taskUrl === taskIdentity()?.taskUrl)
@@ -210,15 +210,8 @@ export function mountAddTime(button, { send, onAdded = () => location.reload(), 
   const refreshPtoState = () => {
     const pto = ptoIsSelected();
     ptoHint.hidden = !pto;
-    ptoHint.textContent = pto ? 'Time off · Use the Time off page to plan and edit absences. This time is billable.' : '';
-    if (pto) {
-      if (previousNonBillable === null) previousNonBillable = nonBillable.checked;
-      nonBillable.checked = false;
-    } else if (previousNonBillable !== null) {
-      nonBillable.checked = previousNonBillable;
-      previousNonBillable = null;
-    }
-    nonBillable.disabled = pto;
+    ptoHint.textContent = pto ? 'Time off · Use the Time off page to plan and edit absences.' : '';
+    nonBillable.disabled = false;
     refreshDateMax();
     if (dayRange.checked) renderCalendar();
   };
@@ -423,7 +416,7 @@ export function mountAddTime(button, { send, onAdded = () => location.reload(), 
     const now = new Date();
     tasks = []; selected = null; lastSearch = ''; searchIncomplete = false; catalogLoaded = false; searching = false; showRepository = false;
     ++ptoLookupRequest;
-    ptoLookupUrl = ''; ptoStatus = null; previousNonBillable = null; ptoHint.hidden = true; nonBillable.disabled = false;
+    ptoLookupUrl = ''; ptoStatus = null; ptoHint.hidden = true; nonBillable.disabled = false;
     busy = false; search.value = ''; setSearchBusy(false);
     overlapProgress.hidden = true; overlapStatus.hidden = true;
     heading.textContent = runningEdit ? 'Edit timer start' : boundary ? 'Resolve time overlap' : entry ? 'Edit time' : 'Add new time';

@@ -80,8 +80,9 @@ export function summarize(rows) {
   const durations = modern ? exactSum(rows, 'duration') : sum(rows, 'duration');
   const timed = new Set(rows.filter(r => r.duration != null || intervalOf(r)).flatMap(r => r.requests ?? [r.request]));
   const requests = new Set(activity.flatMap(r => r.requests ?? [r.request]));
+  const tokens = new Set(activity.filter(row => row.kind === 'usage' && row.tokens != null).flatMap(r => r.requests ?? [r.request]));
   const totals = { duration: durations, elapsed: null, shared: rows.filter(r => r.tasks.length > 1).length,
-    requests: requests.size, unknown: modern ? [...requests].filter(id => !timed.has(id)).length : activity.filter(r => r.duration === null).length };
+    requests: requests.size, incomplete: modern ? [...requests].filter(id => !timed.has(id) || !tokens.has(id)).length : null, unknown: modern ? [...requests].filter(id => !timed.has(id)).length : activity.filter(r => r.duration === null).length };
   for (const k of counters) totals[k] = modern ? exactSum(rows, k) : sum(rows, k);
   let end = 0;
   for (const [a, b] of rows.map(intervalOf).filter(Boolean).sort((a, b) => a[0] - b[0])) {
@@ -266,7 +267,9 @@ function showDetails(data, { task, day, rows, human, interval, entry, agent = ''
   const coverage = stats.requests + (stats.requests === 1 ? ' request' : ' requests') +
     (stats.unknown ? ' · ' + stats.unknown + (stats.unknown === 1 ? ' record' : ' records') + ' with unknown execution time' : '');
   if (modern) {
-    dialog.append(node('p', 'work-foot', coverage + '. Elapsed time is the union of confirmed intervals. Session totals are shared without per-request allocation.'));
+    const incomplete = stats.incomplete ? ' · ' + stats.incomplete + ' with incomplete time or individual token usage' : '';
+    dialog.append(node('p', 'work-foot', stats.requests + ' requests' + incomplete
+      + '. Elapsed time is the union of confirmed intervals. Session totals are shared without per-request allocation.'));
     if (data.stale || data.unavailable) dialog.append(node('p', 'work-foot', 'Some Git AI data could not be refreshed.'));
   } else dialog.append(node('p', 'work-foot', (data.health?.partial === false && data.health.publication === data.generated ? '' : 'Partial coverage · ') + coverage + '. Parallel workers count once in elapsed time. Parent time excludes measured workers. Exported ' + date(data.generated) + ' at ' + clock(data.generated) + '.'));
   if (stats.shared) dialog.append(node('p', 'work-foot', stats.shared + ' shared operations. Each appears in all linked tasks and counts once in daily totals.'));
