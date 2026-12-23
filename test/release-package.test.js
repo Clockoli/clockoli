@@ -140,6 +140,7 @@ const EXPECTED_RUNTIME_INVENTORY = [
   'src/storage/chrome-store.js',
   'src/storage/full-local-backup.js',
   'src/storage/personal-time-bridge-store.js',
+  'src/styles/ai-profile.css',
   'src/styles/github-primer.css',
   'src/styles/interface-width.css',
   'src/styles/page-tabs.css',

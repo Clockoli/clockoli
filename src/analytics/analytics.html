@@ -7,6 +7,7 @@
   <script src="../ui/theme.js"></script>
   <link rel="stylesheet" href="../styles/github-primer.css">
   <link rel="stylesheet" href="../styles/page-tabs.css">
+  <link rel="stylesheet" href="../styles/ai-profile.css">
   <link rel="stylesheet" href="analytics.css">
 </head>
 <body>
@@ -28,10 +29,7 @@
   </div>
   <main class="analytics">
     <header class="analytics-header">
-      <div>
-        <h1>Task Explorer</h1>
-        <p>Compare the human effort and AI resources behind your GitHub tasks.</p>
-      </div>
+      <h1>Task Explorer</h1>
       <div class="source-status">
         <span id="source" role="status"></span>
         <button id="refresh" type="button">Refresh</button>
@@ -46,28 +44,38 @@
       <details class="secondary-filter"><summary>Model filter</summary><label>Model<select name="model" aria-label="Model"></select></label></details>
     </form>
     <p id="notice" role="status" hidden></p>
-    <section class="explorer" aria-labelledby="plot-title">
-      <header class="plot-head">
-        <div><h2 id="plot-title">Tasks by resource</h2><p id="plot-summary" role="status"></p></div>
-        <div class="axes">
-          <label>X axis<select id="axis-x" aria-label="X axis"></select></label>
-          <label>Y axis<select id="axis-y" aria-label="Y axis"></select></label>
-          <label>Scale<select id="axis-scale" aria-label="Scale"><option value="auto">Auto</option><option value="linear">Linear</option><option value="log">Log-like</option></select></label>
-        </div>
-      </header>
-      <div id="plot" aria-busy="true"></div>
-      <footer class="plot-foot">
-        <div><p id="plot-note"></p><details id="coverage-details" hidden><summary>Chart coverage</summary><ul id="coverage-list"></ul></details><p id="scale-note"></p></div>
+    <div class="workspace">
+      <section class="explorer" aria-labelledby="plot-title">
+        <header class="plot-head">
+          <div><h2 id="plot-title">Tasks by resource</h2><p id="plot-summary" role="status"></p></div>
+          <div class="axes">
+            <label><span>X</span><select id="axis-x" aria-label="X axis"></select></label>
+            <label><span>Y</span><select id="axis-y" aria-label="Y axis"></select></label>
+          </div>
+        </header>
+        <div id="plot" aria-busy="true"></div>
+        <footer class="plot-foot">
+          <div class="plot-coverage">
+            <p id="plot-note"></p>
+            <details id="coverage-details" hidden><summary>Chart coverage</summary><ul id="coverage-list"></ul></details>
+          </div>
+          <details class="scale-settings">
+            <summary>Scale</summary>
+            <label><span>Chart scale</span><select id="axis-scale" aria-label="Scale"><option value="auto">Auto</option><option value="linear">Linear</option><option value="log">Log-like</option></select></label>
+            <p id="scale-note"></p>
+          </details>
+        </footer>
+      </section>
+      <aside class="inspector" aria-labelledby="comparison-title">
+        <section id="comparison" class="comparison"></section>
         <div class="picker"><label for="pick-task">Select a task</label><select id="pick-task"></select><button id="pick-add" type="button">Add</button></div>
-      </footer>
-    </section>
-    <section id="comparison" class="comparison" aria-labelledby="comparison-title"></section>
+      </aside>
+    </div>
     <footer class="pricing">
-      <div>
-        <a href="https://openrouter.ai/api/v1/models" target="_blank" rel="noreferrer">OpenRouter pricing</a>
-        <span id="pricing-date"></span>
-        <p>Approximate API-equivalent cost based on OpenRouter pricing. This is not your actual subscription expense.</p>
-      </div>
+      <details>
+        <summary>Pricing <span id="pricing-date"></span></summary>
+        <p>Estimated API-equivalent cost based on <a href="https://openrouter.ai/api/v1/models" target="_blank" rel="noreferrer">OpenRouter pricing</a>. Your subscription expense may differ.</p>
+      </details>
       <button id="enable-prices" type="button" hidden>Enable cost estimates</button>
     </footer>
   </main>

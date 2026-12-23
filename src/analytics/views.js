@@ -2,12 +2,15 @@ import { metricOptions, metricPartial, metricValue, modelLabel, plotDomain } fro
 import { button, externalLink, formatCost, formatMetric, node, pricingNote } from './components.js';
 
 const labels = Object.fromEntries(metricOptions);
-const colors = ['#0969da','#8250df','#09816b','#a54b0b','#bc3a78','#4d7c0f'];
-const modelColor = model => colors[Array.from(model).reduce((n,c)=>(n*31+c.codePointAt(0))>>>0,0)%colors.length];
+const taskColors = ['#285dbb','#7b43ae','#a4511e','#087969','#a43e70','#526834'];
+const modelColors = ['#5b86dc','#a65ca2','#8a9849','#6a72ca','#bc764d','#5888a0','#a05f76',
+  '#746fa5','#6f8d56','#a98a42','#418b86','#79838e','#986ec5','#8c6a55'];
+const modelColor = model => model.startsWith(':') ? '#768391' : modelColors[
+  Array.from(model).reduce((n,c)=>Math.imul(n^c.codePointAt(0),16777619)>>>0,2166136261)%modelColors.length];
 const axisUnit = key => ['human','execution','timePerTurn'].includes(key) ? 1000 : ['cost','costPerTurn'].includes(key) ? .01 : 1;
 const measuredTitle = 'Known measurements in the selected period. Additional resources may be missing.';
 const taskName = task => task.reference + ' · ' + task.title;
-const selectionColor = index => colors[(index+1)%colors.length];
+const selectionColor = index => taskColors[index%taskColors.length];
 const selectionBadge = index => String(index+1);
 
 function chartLabels(frame, candidates, markers) {
@@ -61,9 +64,12 @@ function axisLines(frame, axis, key, domain) {
 
 function tooltip(task, x, y, partial) {
   const item = node('div','point-info');
-  item.append(node('strong','',taskName(task)));
-  for (const key of new Set([x,y,'human','execution','turns','tokens'])) item.append(node('span','',
-    labels[key] + ' · ' + formatMetric(metricValue(task,key),key,true)));
+  item.append(node('span','point-reference',task.reference+' · '+task.repository),node('strong','',task.title));
+  const metrics=node('dl','point-metrics');
+  for (const key of new Set([x,y,'human','execution','turns','tokens'])) {
+    metrics.append(node('dt','',labels[key]),node('dd','',formatMetric(metricValue(task,key),key,true)));
+  }
+  item.append(metrics);
   if (task.models.length) item.append(node('span','point-models',task.models.map(m=>modelLabel(m.model)).join(' · ')));
   if (partial) item.append(node('span','point-models','Plotted value includes known measurements only'));
   return item;
@@ -74,7 +80,6 @@ export function scatter(root, tasks, { x, y, scale, selected, toggle, cluster, w
   const excluded=tasks.filter(task=>metricValue(task,x)==null||metricValue(task,y)==null).map(task=>({
     task, missing:[...new Set([x,y])].filter(key=>metricValue(task,key)==null).map(key=>labels[key]),
   }));
-  const hidden=excluded.length;
   if (!plotTasks.length) {
     root.replaceChildren(node('div','plot-empty', tasks.length
       ? 'No tasks have values for both axes. Change an axis or use the task picker.'
@@ -85,7 +90,7 @@ export function scatter(root, tasks, { x, y, scale, selected, toggle, cluster, w
   const logX=scale==='log'|| scale==='auto'&&autoLog(xv,axisUnit(x));
   const logY=scale==='log'|| scale==='auto'&&autoLog(yv,axisUnit(y));
   const xd=plotDomain(xv,logX,axisUnit(x)), yd=plotDomain(yv,logY,axisUnit(y));
-  const frame=node('div','plot-frame');
+  const frame=node('div',plotTasks.length<=7?'plot-frame sparse':'plot-frame');
   frame.setAttribute('role','group');
   frame.setAttribute('aria-label',labels[x]+' by '+labels[y]);
   axisLines(frame,'x',x,xd);
@@ -172,29 +177,53 @@ function difference(a,b,key,relativeAllowed=true) {
 
 export function modelBreakdown(profile) {
   const details=node('details','model-breakdown');
-  details.append(node('summary','',profile.models.length?profile.models.length+' model '+(profile.models.length===1?'group':'groups'):'Model breakdown'));
-  if (!profile.models.length) { details.append(node('p','', 'No model measurements for this period.')); return details; }
-  const table=node('table','model-table'), head=node('thead'), labels=node('tr');
-  for (const text of ['Model','Execution','Turns','Tokens','Est. API cost']) labels.append(node('th','',text));
-  head.append(labels); table.append(head);
-  const body=node('tbody');
-  for (const model of profile.models) {
-    const tr=node('tr'), th=node('th');
-    const indicator=node('span','model-dot'); indicator.style.backgroundColor=modelColor(model.model);
-    th.scope='row';
-    th.append(indicator,document.createTextNode(modelLabel(model.model)));
-    tr.append(th);
-    for (const [key,label] of [['execution',formatMetric(model.execution,'execution')],['turns',formatMetric(model.turns,'turns')],
-      ['tokens',formatMetric(model.tokens,'tokens',true)],['cost',formatCost(model.cost)]]) {
-      const td=node('td','',label);
-      td.title=key==='cost'?pricingNote(model.cost):valueTitle(model[key],key);
-      tr.append(td);
-    }
-    body.append(tr);
+  const summary=node('summary','');
+  summary.append(node('span','','Models'),node('span','model-count',String(profile.models.length)));
+  details.append(summary);
+  if (!profile.models.length) {
+    details.append(node('p','profile-note','No model measurements for this period.'));
+    return details;
   }
-  table.append(body); details.append(table);
-  if (profile.cost.state !== 'complete') details.append(node('p','',pricingNote(profile.cost)));
-  if (profile.unknownTurns) details.append(node('p','',profile.unknownTurns+' human turns without an exclusive measured model.'));
+  const total = profile.models.reduce((sum, model)=>sum+Number(model.tokens??0),0);
+  if (total>0) {
+    const composition=node('div','model-composition');
+    const strip=node('div','model-strip');
+    strip.setAttribute('aria-hidden','true');
+    for (const model of profile.models.filter(model=>model.tokens>0)) {
+      const segment=node('span','');
+      segment.style.flexGrow=String(Number(model.tokens)/total);
+      segment.style.backgroundColor=modelColor(model.model);
+      strip.append(segment);
+    }
+    composition.append(node('span','model-caption','Share of measured tokens'),strip);
+    details.append(composition);
+  }
+  const list=node('ul','model-list');
+  for (const model of profile.models) {
+    const row=node('li','model-row'), name=node('strong','model-name');
+    const indicator=node('span','model-dot');
+    indicator.style.backgroundColor=modelColor(model.model);
+    name.append(indicator,document.createTextNode(modelLabel(model.model)));
+    const metrics=node('dl','model-metrics');
+    for (const [key,label] of [['execution','Execution'],['turns','Turns'],['tokens','Tokens'],['cost','Est. API cost']]) {
+      const value=key==='cost'?model.cost.value:model[key];
+      const item=node('div','');
+      const amount=node('dd','',key==='cost'?formatCost(model.cost):formatMetric(value,key,key==='tokens'));
+      amount.title=key==='cost'?pricingNote(model.cost):valueTitle(value,key);
+      item.append(node('dt','',label),amount);
+      metrics.append(item);
+    }
+    row.append(name,metrics);
+    list.append(row);
+  }
+  details.append(list);
+  if (profile.unknownTurns) details.append(node('p','profile-note',profile.unknownTurns+' human turns without an exclusive measured model.'));
+  const coverage=node('details','model-coverage');
+  coverage.append(node('summary','','Model measurement details'),node('p','profile-note',pricingNote(profile.cost)));
+  if (profile.cost.approximate || profile.cost.state==='partial') {
+    coverage.append(node('p','profile-note','The estimate covers available pricing evidence and may use base rates.'));
+  }
+  details.append(coverage);
   return details;
 }
 
@@ -202,79 +231,116 @@ function valueTitle(value,key) {
   return value==null?'Measurement unavailable':formatMetric(value,key);
 }
 
+const primaryKeys=['human','execution'];
+const resourceKeys=['turns','tokens','cost'];
+const perTurnKeys=['timePerTurn','tokensPerTurn','costPerTurn'];
+
+function profileMetric(task, key, max) {
+  const metric=metricValue(task,key), partial=metric!=null&&metricPartial(task,key);
+  const value=key==='cost'?formatCost(task.cost):formatMetric(metric,key,key==='tokens'||key==='tokensPerTurn');
+  const field=node('div','profile-field'), measurement=node('dd','');
+  field.dataset.metric=key;
+  field.title=[valueTitle(metric,key),metricDetail(task,key)].filter(Boolean).join('. ');
+  const costPartial=key==='cost'&&task.cost.state==='partial';
+  const amount=node('span','profile-value',costPartial?formatMetric(metric,key):value);
+  measurement.append(amount);
+  if (partial || key==='cost'&&task.cost.approximate&&metric!=null) {
+    measurement.append(node('small','measurement-status',partial?'Partial':'Approx.'));
+  }
+  if (max>0 && metric!=null) {
+    const track=node('span','resource-track'), amount=node('span','');
+    amount.style.width=(Number(metric)/max)*100+'%';
+    track.setAttribute('aria-hidden','true');
+    track.append(amount);
+    measurement.append(track);
+  }
+  const caption=({timePerTurn:'AI execution',tokensPerTurn:'Native tokens',costPerTurn:'Est. API cost'})[key]??labels[key];
+  field.append(node('dt','',caption),measurement);
+  return field;
+}
+
+function differences(tasks) {
+  const details=node('details','comparison-disclosure');
+  const values=node('dl','delta-list');
+  details.append(node('summary','','Differences'),node('p','',tasks[1].reference+' compared with '+tasks[0].reference),values);
+  for (const key of [...primaryKeys,...resourceKeys,...perTurnKeys]) {
+    const partial=tasks.some(task=>metricPartial(task,key) || key==='cost'&&task.cost.approximate);
+    const delta=difference(...tasks.map(task=>metricValue(task,key)),key,!partial);
+    const value=node('dd','',delta);
+    if (partial&&delta!=='—') {
+      value.append(node('small','measurement-status','Partial'));
+      value.title='Difference between available measurements. Coverage or pricing assumptions may differ.';
+    }
+    values.append(node('dt','',labels[key]),value);
+  }
+  return details;
+}
+
 export function comparison(root, tasks, { remove, clear, period }) {
-  const expanded = new Set([...root.querySelectorAll('[data-task-models][open]')].map(details=>details.dataset.taskModels));
+  const expanded=new Map([...root.querySelectorAll('.task-profile')].map(profile=>[
+    profile.dataset.task,[...profile.querySelectorAll('details')].filter(el=>el.open).map(el=>el.className),
+  ]));
+  const openDisclosures=[...root.querySelectorAll(':scope > details[open]')].map(el=>el.dataset.section);
   const header=node('header','comparison-head'), heading=node('div');
-  const title=node('h2','','Compare tasks');title.id='comparison-title';
-  heading.append(title,node('p','',tasks.length?period:'Select points or use the task picker to compare resource profiles.'));
+  const title=node('h2','','Compare tasks');
+  title.id='comparison-title';
+  heading.append(title);
+  if (tasks.length) heading.append(node('p','comparison-period',period));
   header.append(heading);
-  if (tasks.length) header.append(button('Clear selection',clear));
-  if (!tasks.length) { root.replaceChildren(header); return; }
-  const grid=node('div','comparison-scroll'), table=node('table','compare-table'), head=node('thead'), titles=node('tr');
-  titles.append(node('th','metric-heading','Resource'));
-  tasks.forEach((task,i)=>{
-    const th=node('th');
-    const selected=node('div','compare-task');
+  if (tasks.length) header.append(button('Clear selection',clear,'quiet'));
+  if (!tasks.length) {
+    root.replaceChildren(header,node('p','comparison-empty','Select a point on the chart or choose a task below.'));
+    return;
+  }
+  const maxExecution=tasks.length>1&&tasks.every(task=>task.execution!=null)
+    ? Math.max(...tasks.map(task=>Number(task.execution))) : 0;
+  const grid=node('div','profiles');
+  grid.dataset.multiple=String(tasks.length>1);
+  if (tasks.length>2) grid.dataset.scroll='true';
+  for (const [index,task] of tasks.entries()) {
+    const profile=node('article','task-profile'), identity=node('header','profile-identity');
+    profile.dataset.task=task.url;
+    profile.style.setProperty('--selection',selectionColor(index));
+    const reference=node('div','task-ref');
+    const referenceText=node('span','reference-text',task.reference+' · '+task.repository);
+    referenceText.title=referenceText.textContent;
+    reference.append(node('span','selection-id',selectionBadge(index)),referenceText);
     const name=externalLink(task.title,task.url);
-    const id=node('span','selection-id',selectionBadge(i));id.style.setProperty('--selection',selectionColor(i));
     name.title=task.title;
-    const identity=node('span','task-ref');identity.append(id,document.createTextNode(task.reference+' · '+task.repository));
-    selected.append(identity, name);
     const close=button('×',()=>remove(task.url),'remove');
     close.setAttribute('aria-label','Remove '+task.title);
-    if (i===0 && tasks.length>1) selected.append(node('small','','Reference'));
-    th.append(selected,close);
-    titles.append(th);
-  });
-  if (tasks.length===2) titles.append(node('th','difference','Difference'));
-  head.append(titles); table.append(head);
-  const body=node('tbody');
-  for (const [key,label] of [metricOptions[2],metricOptions[3],...metricOptions.slice(0,2),...metricOptions.slice(4)]) {
-    const row=node('tr'), caption=node('th','',label);
-    caption.scope='row'; row.append(caption);
-    const max=Math.max(0,...tasks.map(task=>Number(metricValue(task,key))||0));
-    for (const task of tasks) {
-      const metric=metricValue(task,key), cell=node('td'), approximate=metricPartial(task,key) && metric!=null;
-      const display=key==='cost'?formatCost(task.cost):formatMetric(metric,key,key==='tokens'||key==='tokensPerTurn');
-      cell.append(node('span','comparison-value',display+(approximate && key!=='cost'?' *':'')));
-      if(metric!=null && ['tokensPerTurn','timePerTurn','costPerTurn'].includes(key))
-        cell.append(node('small','ratio-coverage',task.turns+' confirmed turns'+(approximate?' · partial':'')));
-      cell.title=[valueTitle(metric,key),metricDetail(task,key)].filter(Boolean).join('. ');
-      if (metric!=null && max>0 && tasks.length>1) {
-        const track=node('span','bar'), amount=node('i');
-        amount.style.width=(Number(metric)/max)*100+'%';track.append(amount);cell.append(track);
-      }
-      row.append(cell);
-    }
-    if (tasks.length===2) {
-      const partial=tasks.some(task=>metricPartial(task,key) || key==='cost'&&task.cost.approximate);
-      const values=tasks.map(task=>metricValue(task,key));
-      const delta=difference(...values,key,!partial);
-      const cell=node('td','difference',delta+(partial&&delta!=='—'?' *':''));
-      if (partial) cell.title='Difference between available measurements. Coverage or pricing assumptions may differ.';
-      row.append(cell);
-    }
-    body.append(row);
-  }
-  const footer=node('tr'); footer.append(node('th','','Models'));
-  for (const task of tasks) {
-    const cell=node('td'), models=modelBreakdown(task);
+    identity.append(reference,name,close);
+    const primary=node('dl','primary-metrics');
+    primary.append(...primaryKeys.map(key=>profileMetric(task,key,key==='execution'?maxExecution:0)));
+    const resources=node('dl','resource-metrics');
+    resources.append(...resourceKeys.map(key=>profileMetric(task,key)));
+    const intensity=node('div','profile-intensity');
+    const ratios=node('dl','intensity-metrics');
+    ratios.append(...perTurnKeys.map(key=>profileMetric(task,key)));
+    intensity.append(node('h3','','Per turn'),ratios);
+    const models=modelBreakdown(task);
     models.dataset.taskModels=task.url;
-    models.open=expanded.has(task.url);
-    cell.append(models);footer.append(cell);
+    profile.append(identity,primary,resources,intensity,models);
+    const states=expanded.get(task.url)??[];
+    for (const details of profile.querySelectorAll('details')) details.open=states.includes(details.className);
+    grid.append(profile);
   }
-  if (tasks.length===2) footer.append(node('td'));
-  body.append(footer); table.append(body); grid.append(table);
-  const notes=node('div','compare-notes');
-  if (tasks.length>2) notes.append(node('p','', 'Bars compare each resource across the selected tasks.'));
-  if (tasks.some(task=>['human','execution','tokens','turns'].some(key=>metricPartial(task,key) && metricValue(task,key)!=null)))
-    notes.append(node('p','','* Includes known measurements. Coverage varies by task.'));
+  const disclosures=[];
+  if (tasks.length===2) {
+    const delta=differences(tasks);
+    delta.dataset.section='differences';
+    disclosures.push(delta);
+  }
+  const notes=node('details','comparison-disclosure');
+  notes.dataset.section='measurements';
+  notes.append(node('summary','','Measurement notes'),
+    node('p','','Partial values show the measurements available for this period. A dash indicates an unavailable value.'),
+    node('p','','Per-turn values divide measured resources by confirmed human turns in the same scope.'));
   if (tasks.some(task=>task.shared)) notes.append(node('p','','Shared work appears in each linked task.'));
   if (tasks.some(task=>task.cost.state!=='unavailable')) {
-    const estimates=tasks.map(task=>task.cost).filter(cost=>cost.state!=='unavailable');
-    if (estimates.some(cost=>cost.state==='partial'||cost.approximate))
-      notes.append(node('p','','Estimates may cover only part of the usage or use base prices when the exact tier is unknown.'));
+    for (const task of tasks) notes.append(node('p','',task.reference+' · '+pricingNote(task.cost)));
   }
-  if (tasks.length===1) notes.append(node('p','','Select another task to compare.'));
-  root.replaceChildren(header,grid,notes);
+  disclosures.push(notes);
+  for (const details of disclosures) details.open=openDisclosures.includes(details.dataset.section);
+  root.replaceChildren(header,grid,...disclosures);
 }

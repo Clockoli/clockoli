@@ -81,7 +81,10 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
     dialog.append(node('p','work-selection',stamp + ' · ' + agentName(interval.agent) + ' · ' + modelName(interval)));
   }
   const content=node('div','profile-content');
+  const coverage=node('details','work-extra profile-coverage');
+  coverage.append(node('summary','','Measurement and pricing details'));
   const priceInfo=node('div','work-foot profile-pricing');
+  coverage.append(priceInfo);
   const identity=taskIdentity(target?.url);
   const link = new URL('../analytics/analytics.html', import.meta.url);
   const from=day??data.from, end=day==null? Math.max(from,periodEnd(data)-1):day;
@@ -90,11 +93,12 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
   link.hash=route.toString();
   const analytics=node('a','work-analytics','Explore this period in AI Analytics');
   analytics.href=link.href;
-  dialog.append(content,analytics,priceInfo);
+  dialog.append(content,coverage,analytics);
   const incomplete = Boolean(data.stale || data.unavailable);
   function render(prices) {
     if (!dialog.open) return;
-    const wasOpen=content.querySelector('details')?.open;
+    const wasOpen=content.querySelector('.model-breakdown')?.open;
+    const modelCoverageOpen=content.querySelector('.model-coverage')?.open;
     const profile = resourceProfile(rows,human,prices?.catalog,incomplete);
     const metrics=node('dl','profile-metrics');
     const values=[
@@ -106,23 +110,34 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
     ];
     for (const [caption,value,partial] of values) {
       const wrapper=node('div','');
-      wrapper.append(node('dt','',caption),node('dd','',value+(partial?' *':'')));
+      const measurement=node('dd','',value);
+      if (partial || caption==='Est. API cost' && profile.cost.approximate && profile.cost.value!=null && profile.cost.state!=='partial') {
+        measurement.append(node('small','profile-status',partial?'Partial':'Approx.'));
+      }
+      wrapper.append(node('dt','',caption),measurement);
       if (caption==='Est. API cost') wrapper.title=pricingNote(profile.cost);
       metrics.append(wrapper);
     }
-    const breakdown=modelBreakdown(profile); breakdown.open=Boolean(wasOpen);
+    const breakdown=modelBreakdown(profile);
+    breakdown.open=Boolean(wasOpen);
+    const modelCoverage=breakdown.querySelector('.model-coverage');
+    if (modelCoverage) modelCoverage.open=Boolean(modelCoverageOpen);
     content.replaceChildren(metrics,breakdown);
-    if (values.some(value=>value[2])) content.append(node('p','work-foot','* Includes known measurements. Some activity is missing.'));
+    priceInfo.replaceChildren();
+    if (values.some(value=>value[2])) priceInfo.append(node('p','','Partial values show the available measurements. Some activity is missing.'));
     if (incomplete) content.append(node('p','work-foot','Some Git data could not be refreshed.'));
-    if (profile.shared) content.append(node('p','work-foot','Shared work appears in each linked task and counts once in daily totals.'));
+    if (profile.shared) priceInfo.append(node('p','','Shared work appears in each linked task and counts once in daily totals.'));
     if (prices?.asOf) {
-      priceInfo.replaceChildren(externalLink('OpenRouter pricing','https://openrouter.ai/api/v1/models'),
-        document.createTextNode(' · '+localStamp(prices.asOf)+(prices.status==='stale'?' (cached)':'')+'. Approximate API-equivalent cost. This is not your actual subscription expense.'));
+      const source=node('p','');
+      source.append(externalLink('OpenRouter pricing','https://openrouter.ai/api/v1/models'),
+        document.createTextNode(' · '+localStamp(prices.asOf)+(prices.status==='stale'?' (cached)':'')+'. API-equivalent estimate.'));
+      priceInfo.append(source,node('p','',pricingNote(profile.cost)));
     } else if (prices?.status==='disabled') {
-      priceInfo.replaceChildren(action('work-open','Enable cost estimates','Enable cost estimates',async()=>{
+      content.append(action('work-open','Enable cost estimates','Enable cost estimates',async()=>{
         try { if(await chrome.permissions.request({origins:[pricingOrigin]})) await loadPrices(); } catch { /* No changes on denial. */ }
       }));
-    } else priceInfo.textContent=prices?.status==='unavailable'?'OpenRouter pricing is temporarily unavailable.':'';
+    } else if (prices?.status==='unavailable') priceInfo.append(node('p','','OpenRouter pricing is temporarily unavailable.'));
+    coverage.hidden=!priceInfo.childNodes.length;
   }
   async function loadPrices() {
     try { render((await chrome.runtime.sendMessage({type:'GET_AI_PRICING'}))?.data); }

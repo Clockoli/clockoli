@@ -43,8 +43,8 @@ test('task details preserve exact models and keep mixed execution unallocated', 
     await page.locator('#ai-fixture-details').click();
     const dialog = page.getByRole('dialog');
     await expect(dialog.getByText('Human turns',{exact:true})).toBeVisible();
-    await expect(dialog.locator('dt').filter({hasText:'Est. API cost'})).toBeVisible();
-    await dialog.locator('summary').click();
+    await expect(dialog.locator('.profile-metrics dt').filter({hasText:'Est. API cost'})).toBeVisible();
+    await dialog.locator('.model-breakdown > summary').click();
     await expect(dialog.getByText('provider/Exact-01',{exact:true})).toHaveCount(1);
     await expect(dialog.getByText('Multiple models · unallocated',{exact:true})).toBeVisible();
     await expect(dialog.getByText('Unknown model',{exact:true})).toBeVisible();

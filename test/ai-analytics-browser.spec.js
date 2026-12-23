@@ -93,18 +93,21 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     await expect(page.getByLabel('X axis')).toHaveValue('turns');
     await page.getByRole('button',{name:/Recover incremental checkpoints/}).click();
     await page.getByRole('button',{name:/Review transport changes/}).click();
-    const table=page.locator('.compare-table');
-    await expect(table.getByRole('link',{name:'Review transport changes'})).toHaveAttribute('href','https://github.com/example/pipeline/issues/22');
-    const tokens=table.getByRole('row',{name:/Native tokens/});
-    const first=tokens.locator('td').first();
+    const comparison=page.locator('#comparison');
+    await expect(comparison.getByRole('link',{name:'Review transport changes'})).toHaveAttribute('href','https://github.com/example/pipeline/issues/22');
+    const first=comparison.locator('[data-metric=tokens]').first();
     await expect(first).toContainText('300.01K');
     await page.getByText('Model filter',{exact:true}).click();
     await page.getByLabel('Model',{exact:true}).selectOption('openai/example');
     await expect(first).toContainText('300.01K');
-    await table.locator('summary').first().click();
-    await expect(table.getByRole('row',{name:/anthropic\/example/})).toBeVisible();
+    await comparison.locator('.model-breakdown > summary').first().click();
+    await expect(comparison.getByText('anthropic/example',{exact:true})).toBeVisible();
+    await expect(comparison.locator('.model-strip')).toHaveCount(2);
+    await comparison.getByText('Differences',{exact:true}).click();
+    await expect(comparison.locator('.delta-list')).toContainText('−');
+    await comparison.getByText('Differences',{exact:true}).click();
     await page.getByLabel('Y axis').selectOption('cost');
-    await expect(table.getByRole('row').filter({has:page.getByRole('rowheader',{name:'Estimated API cost',exact:true})})).toContainText('partial');
+    await expect(comparison.locator('[data-metric=cost]').first()).toContainText('Partial');
     await page.getByLabel('Y axis').selectOption('tokens');
     await page.getByLabel('Repository').selectOption('example/setup');
     await expect(page.locator('#plot-summary')).toHaveText('0 of 0 tasks plotted');
@@ -113,7 +116,7 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     await page.getByLabel('Find a task').fill('onboarding');
     await page.getByLabel('Select a task').selectOption('https://github.com/example/setup/issues/9');
     await page.getByRole('button',{name:'Add',exact:true}).click();
-    await expect(table.getByRole('link',{name:'Prepare onboarding'})).toBeVisible();
+    await expect(comparison.getByRole('link',{name:'Prepare onboarding'})).toBeVisible();
     await page.getByRole('button',{name:'Remove Prepare onboarding'}).click();
     expect(await page.evaluate(()=>fixtureState.calls)).toBe(1);
     expect(await page.evaluate(()=>fixtureState.last)).not.toHaveProperty('team');
@@ -128,7 +131,7 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     await page.evaluate(()=>{fixtureState.mode='offline-price';});
     await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(page.locator('#pricing-date')).toContainText('unavailable');
-    await expect(table).toBeVisible();
+    await expect(comparison).toBeVisible();
     await page.getByLabel('From',{exact:true}).fill('2026-12-24');
     await expect(page.locator('#plot-summary')).toHaveText('0 of 0 tasks plotted');
     await page.getByLabel('Find a task').fill('');
@@ -142,6 +145,7 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
 
 test('real Git snapshot renders the Task Explorer and Activity resource details', async () => {
   test.skip(!process.env.CLOCKOLI_EXPLORER_REAL, 'Local private Git snapshot required');
+  test.setTimeout(90000);
   const input=JSON.parse(await readFile(process.env.CLOCKOLI_EXPLORER_REAL,'utf8'));
   const folder=process.env.ANALYTICS_SCREENSHOTS;
   if(folder) await mkdir(folder,{recursive:true});
@@ -152,10 +156,25 @@ test('real Git snapshot renders the Task Explorer and Activity resource details'
     page.on('pageerror',error=>errors.push(error.message));
     await page.clock.install({time:new Date(input.dataset.generated+1800000)});
     await provide(page,input);
-    await page.goto(browser.base+'analytics/analytics.html#from=2026-11-24&to=2026-12-23');
+    const url=browser.base+'analytics/analytics.html#from=2026-11-24&to=2026-12-23';
+    const shot=name=>folder?page.screenshot({path:join(folder,name+'.png'),fullPage:true}):Promise.resolve();
+    async function layout(theme) {
+      await expect(page.locator('html')).toHaveAttribute('data-clockoli-theme',theme);
+      const {chart,inspector,client,scroll}=await page.evaluate(()=>({
+        chart:document.querySelector('.explorer').getBoundingClientRect().toJSON(),
+        inspector:document.querySelector('.inspector').getBoundingClientRect().toJSON(),
+        client:document.documentElement.clientWidth,
+        scroll:document.documentElement.scrollWidth,
+      }));
+      expect(scroll).toBe(client);
+      expect(chart.right).toBeLessThan(inspector.left);
+      expect(chart.width).toBeGreaterThan(inspector.width);
+    }
+    await page.emulateMedia({colorScheme:'light'});
+    await page.goto(url);
     await expect(page.locator('#plot-summary')).toContainText('tasks plotted');
-    const shot = name=>folder ? page.screenshot({path:join(folder,name+'.png'),fullPage:true}) : Promise.resolve();
-    await shot('task-explorer');
+    await layout('light');
+    await shot('task-explorer-light-1440');
     for (const url of input.selection) {
       const point=page.locator('.plot-point[data-point='+JSON.stringify(url)+']');
       if (await point.count()) await point.click();
@@ -164,18 +183,35 @@ test('real Git snapshot renders the Task Explorer and Activity resource details'
         await page.getByRole('button',{name:'Add',exact:true}).click();
       }
     }
-    await expect(page.locator('.compare-table > tbody')).toBeVisible();
-    const models=page.locator('.compare-table summary');
-    for (const model of await models.all()) await model.click();
-    await expect(page.locator('.compare-table details[open]')).toHaveCount(input.selection.length);
-    await shot('task-comparison');
+    await expect(page.locator('.task-profile')).toHaveCount(input.selection.length);
+    await page.locator('h1').click();
+    await shot('task-comparison-light-1440');
+    const models=page.locator('.task-profile .model-breakdown');
+    for (const model of await models.all()) await model.locator(':scope > summary').click();
+    await expect(page.locator('.task-profile .model-breakdown[open]')).toHaveCount(input.selection.length);
+    await page.locator('h1').click();
+    await shot('model-breakdown-light-1440');
+    for (const theme of ['light','dark']) {
+      if (theme==='dark') await page.getByRole('button',{name:'Switch to dark theme'}).click();
+      for (const width of [1280,1440,1920]) {
+        await page.setViewportSize({width,height:1020});
+        await layout(theme);
+        if (width!==1440 || theme==='dark') await shot('workspace-'+theme+'-'+width);
+      }
+    }
+    await page.setViewportSize({width:1440,height:1020});
     await page.goto(browser.base+'times/times.html');
     await expect(page.locator('.work-entry').first()).toBeVisible();
-    await shot('activity');
     await page.locator('.work-entry').first().click();
-    await expect(page.getByRole('dialog').getByText('Human turns',{exact:true})).toBeVisible();
-    await page.getByRole('dialog').locator('summary').click();
-    await shot('activity-task-details');
+    const dialog=page.getByRole('dialog');
+    await expect(dialog.getByText('Human turns',{exact:true})).toBeVisible();
+    await dialog.locator('.model-breakdown > summary').click();
+    await shot('activity-task-details-dark');
+    await page.getByRole('button',{name:'Close details'}).click();
+    await page.getByRole('button',{name:'Switch to light theme'}).click();
+    await page.locator('.work-entry').first().click();
+    await dialog.locator('.model-breakdown > summary').click();
+    await shot('activity-task-details-light');
     expect(errors).toEqual([]);
   } finally { await browser.close(); }
 });
