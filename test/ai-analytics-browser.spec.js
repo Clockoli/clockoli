@@ -82,6 +82,11 @@ test('Analytics renders all views, keeps filters and updates without extra reads
             people:data.people.filter(p=>message.team||p.own)};
           if(fixtureState.mode==='empty') Object.assign(value,{work:[],human:[],tasks:[]});
           if(fixtureState.mode==='partial') Object.assign(value,{unavailable:true,incompleteOwners:['1']});
+          if(fixtureState.mode==='corrected') {
+            value.work=value.work.map(row=>row.key==='t1'?{...row,tokens:String(BigInt(row.tokens)+1000000000n)}:row);
+            value.revisions=['fixture-corrected'];
+            value.generated=Date.UTC(2026,11,31,21);
+          }
           return respond({ok:true,data:value},callback);
         }
         if(message.type==='GET_TASK_WORK'){
@@ -135,7 +140,21 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     await page.clock.fastForward(61000);
     await expect(page.locator('#source')).toHaveText(/Updated Dec 31, 09:00 PM/);
     expect(await page.evaluate(()=>fixtureState.calls)).toBe(2);
+    await page.getByRole('button',{name:'Overview',exact:true}).click();
+    const tokenKpi=page.locator('.kpi-item').nth(3);
+    const priorTokens=await tokenKpi.getAttribute('title');
+    const priorRequests=await page.locator('.kpi-value').nth(4).textContent();
+    const exactNumber=/([0-9,]+)\.$/.exec(priorTokens);
+    expect(exactNumber).not.toBeNull();
+    const corrected=(BigInt(exactNumber[1].replaceAll(',',''))+1000000000n).toLocaleString('en');
+    await page.evaluate(()=>{fixtureState.mode='corrected';});
+    await page.clock.fastForward(61000);
+    await expect(page.locator('#source')).toHaveText(/Updated Dec 31, 10:00 PM/);
+    await expect(tokenKpi).toHaveAttribute('title',priorTokens.replace(exactNumber[1],corrected));
+    await expect(page.locator('.kpi-value').nth(4)).toHaveText(priorRequests);
+    expect(await page.evaluate(()=>fixtureState.calls)).toBe(3);
     await page.evaluate(()=>{fixtureState.mode='normal';});
+    await page.getByRole('button',{name:'Timeline',exact:true}).click();
     await page.getByRole('button',{name:'Switch to dark theme'}).click();
     await expect(page.locator('html')).toHaveAttribute('data-clockoli-theme','dark');
     await shot('dark');
@@ -150,7 +169,7 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     await page.getByLabel('Agent',{exact:true}).selectOption('');
     await page.getByLabel('Model',{exact:true}).selectOption('');
     await expect(page.getByRole('heading',{name:'Top AI-assisted tasks'})).toBeVisible();
-    expect(await page.evaluate(()=>fixtureState.calls)).toBe(3);
+    expect(await page.evaluate(()=>fixtureState.calls)).toBe(4);
     started=performance.now();
     await page.getByRole('button',{name:'Refresh',exact:true}).click();
     await expect(page.getByRole('button',{name:'Refresh',exact:true})).toBeEnabled();

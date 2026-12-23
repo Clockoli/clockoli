@@ -257,30 +257,25 @@ An unpacked extension does not update automatically. After pulling changes, sele
 - Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 - For anything else, email [contact@clockoli.com](mailto:contact@clockoli.com).
 
-### Local task resources
+### AI Analytics
 
-In Settings, connect the **Clockoli CLI bridge** folder. After an authorized
-attribution sync, Activity and Top tasks can read the last seven local dates
-of attributed work. To rebuild the view from saved matches and a recent
-complete browser snapshot, use `clockoli attribution calendar`. This local
-command neither contacts a model nor changes a timer.
+Open **AI Analytics** after connecting your Clockoli time repository. The
+extension reads confirmed AI work from the authorized personal branches in
+that repository. It can open historical results and pick up new Git commits
+while the CLI or the computer running it is offline. The Git view requires
+no local folder permission.
 
-Click a daily total or the 6 px strip on the right of a calendar day.
-A solid segment shows a task-linked execution interval in the task color. A hollow point marks
-an event with unknown duration. A dash indicates no measurement.
-Every entry with overlapping AI work shows **Human** for the entry duration
-and **AI** for execution on the same task during that interval. The day header
-includes all attributed AI execution, including work outside human entries.
-Shared runs count once in the day total. Select a badge for exact entry times
-and the full task totals for the indicated reporting period.
-Parallel execution can exceed elapsed time. Details identify the local export
-time, native Codex turns, measured Hermes workers and derived parent intervals.
-Parent time excludes measured child intervals and stops at the last verified
-event for incomplete turns. It adds no session-level token estimates. The
-calendar truncates each compact day label to minutes. Open it for seconds.
+Filter by agent, model, task and reporting period. In Activity, the daily
+header includes confirmed AI execution outside human entries. Each human
+entry shows only its own human duration and overlapping AI execution for
+the same task. The 6 px strip marks the execution intervals and the task
+details show totals for their stated reporting period.
 
-The extension reads only `task-work.v1.json` from the existing local bridge
-with read permission. No model key or agent folder is needed for this view.
-It requires a single matching destination, branch and login. Missing, stale
-(over 24 hours), malformed and out-of-scope files are ignored. This partial
-view excludes unmatched activity, matching costs, raw prompts and logs.
+AI Record v1 stores confirmed task relationships and measured resources.
+Unavailable measurements appear as unknown. Parallel execution can exceed
+elapsed time. Shared measurements count once in the appropriate totals.
+Git does not receive raw prompts, agent responses, native logs or inference
+receipts. Human tracking and billing use their existing records.
+
+See [Git AI analytics](docs/engineering/git-ai.md) for cache, refresh and
+recovery details.
