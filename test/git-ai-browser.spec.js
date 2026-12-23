@@ -40,7 +40,7 @@ test('task details filter independently by agent and native model without assign
     await expect(dialog.getByText('↳ provider/Exact-01', { exact: true })).toHaveCount(2);
     await dialog.getByLabel('Agent').selectOption('hermes');
     await dialog.getByLabel('Model').selectOption('provider/Exact-01');
-    await expect(dialog.getByText('Unknown  ·  100', { exact: true })).toBeVisible();
+    await expect(dialog.getByText('Unknown  ·  100', { exact: true })).toHaveCount(2);
     await expect(dialog.getByText('↳ provider/Exact-01', { exact: true })).toHaveCount(1);
     await expect(dialog.getByText('Session-level tokens', { exact: true })).toBeVisible();
     await dialog.getByLabel('Model').selectOption(':mixed');
