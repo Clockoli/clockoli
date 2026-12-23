@@ -74,7 +74,7 @@ export function taskWorkRequest(message, sender, extensionOrigin) {
   if (fields === 'type') return null;
   if (fields !== 'from,to,type' || !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to)
       || message.from < 0 || message.to > 253402300799999 || message.from >= message.to
-      || message.to - message.from > 32 * 86400000) throw new Error('Invalid task work period');
+      || message.to - message.from > (sender.url.endsWith('/tasks.html') ? 367 : 32) * 86400000) throw new Error('Invalid task work period');
   return { start: message.from, end: message.to };
 }
 

@@ -1,3 +1,5 @@
+import { taskPeriodRange } from '../domain/tasks.js';
+
 const agents = { hermes: 'Hermes', codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode' };
 const counters = ['input', 'cached', 'write', 'output', 'reasoning', 'tokens'];
 const number = n => n == null ? 'Unknown' : (typeof n === 'string' ? BigInt(n) : n).toLocaleString('en-US');
@@ -294,8 +296,8 @@ export function taskWorkButton(data, url, destinationId) {
     () => showTask(data, id));
 }
 
-export function observeTaskWork(onChange) {
-  let sequence = 0, previous, period;
+export function observeTaskWork(onChange, initialPeriod) {
+  let sequence = 0, previous, period = initialPeriod;
   window.addEventListener('clockoli:task-work-range', event => {
     const range = event.detail;
     if (range?.start === period?.start && range?.end === period?.end) return;
@@ -484,6 +486,16 @@ if (globalThis.location?.pathname === '/src/times/times.html') {
 }
 
 if (globalThis.location?.pathname === '/src/tasks/tasks.html') {
+  const selector = document.getElementById('period');
+  const taskRange = () => {
+    const now = new Date();
+    const today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(value => String(value).padStart(2, '0')).join('-');
+    const range = taskPeriodRange(selector.value || 'two-weeks', today);
+    const end = new Date(range.endDate + 'T00:00:00');
+    end.setDate(end.getDate() + 1);
+    return { start: Date.parse(range.startDate + 'T00:00:00'), end: end.getTime() };
+  };
   observeTaskWork(data => document.getElementById('task-list').dispatchEvent(
-    new CustomEvent('clockoli:task-work', { detail: data ? (url, destinationId) => taskWorkButton(data, url, destinationId) : null })));
+    new CustomEvent('clockoli:task-work', { detail: data ? (url, destinationId) => taskWorkButton(data, url, destinationId) : null })), taskRange());
+  selector.addEventListener('change', () => window.dispatchEvent(new CustomEvent('clockoli:task-work-range', { detail: taskRange() })));
 }

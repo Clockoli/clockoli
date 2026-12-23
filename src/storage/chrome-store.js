@@ -354,7 +354,10 @@ export class IndexedDbBackend {
 }
 
 export class ChromeStore {
-  constructor(backend = new IndexedDbBackend()) { this.backend = backend; }
+  constructor(backend = new IndexedDbBackend(), resetDerivedData = null) {
+    this.backend = backend;
+    this.resetDerivedData = resetDerivedData;
+  }
 
   // The counter is read and written under the same IndexedDB readwrite lock
   // as the accepted state. Reading it before mutateMany would lose increments
@@ -468,6 +471,7 @@ export class ChromeStore {
       prepare: (_, current) => current.dataVersion === 5 || current[TRACKING_REVISION] !== undefined
         ? [[TRACKING_REVISION, nextTrackingRevision(current[TRACKING_REVISION])]] : [],
     });
+    await this.resetDerivedData?.();
   }
 
   // Only discard downloaded history and presentation caches. Recent records
@@ -480,7 +484,7 @@ export class ChromeStore {
     // Do not deserialize potentially huge history blobs just to delete them.
     const keys = ['dataVersion', DESTINATION_STATES, 'recentCache', 'summaryCache',
       'pendingWrites', 'taskSearchCache', CONFIGURATION_GENERATION];
-    return this.mutateTracking(keys, values => {
+    return this.backend.mutateMany(keys, values => {
       const version = values.dataVersion ?? 0;
       if (!Number.isSafeInteger(version) || version < 0 || version > 5) throw storageFormatError('Unsupported local data version.');
       let retained = 0;

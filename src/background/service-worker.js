@@ -64,8 +64,12 @@ import { SerialExecutor } from './serial-executor.js';
 import { ClockifyGitHubRequestCounter } from './clockify-github-request-counter.js';
 import { ConfigurationLoadCoordinator, finalizeTaskLoad, refreshTaskState } from './task-load.js';
 
-const store = new ChromeStore();
 const gitAI = new GitAIReader(new IndexedDbBackend(undefined, 'clockoli-git-ai-cache'));
+const store = new ChromeStore(undefined, async () => {
+  await resetAgentActivity();
+  await ensureAgentAlarm();
+  await gitAI.clear();
+});
 const executor = new SerialExecutor();
 const acceptanceExecutor = new SerialExecutor();
 const loadCoordinator = new ConfigurationLoadCoordinator(executor);
@@ -769,7 +773,7 @@ async function loadGitTaskWork(range) {
     const user = await destinationUser(config, auth);
     const human = user ? await new ReportService({ github, cache: store, cacheGeneration: snapshot.generation })
       .loadUserRange({ startDate: '0001-01-01', endDate: new Date(Math.min(253402300799999, range.end + 86400000)).toISOString().slice(0, 10) },
-        user, {}, { maxFiles: 240, maxBytes: 100 * 1024 * 1024, maxRecords: 500000 }).catch(() => null) : null;
+        user, { signal: AbortSignal.timeout(10000) }, { maxFiles: 240, maxBytes: 100 * 1024 * 1024, maxRecords: 500000 }).catch(() => null) : null;
     const scopedHuman = human?.filter(row => Date.parse(row.endedAt) > range.start && Date.parse(row.startedAt) < range.end)
       .map(row => ({ ...row, startedAt: new Date(Math.max(range.start, Date.parse(row.startedAt))).toISOString(),
         endedAt: new Date(Math.min(range.end, Date.parse(row.endedAt))).toISOString() }));
@@ -2008,8 +2012,6 @@ async function handle(message, sender) {
       if (Object.keys(message).length !== 1) throw new Error('Invalid local reset request.');
       return replaceFullLocalData(async () => {
         await store.resetFullLocalData();
-        await resetAgentActivity();
-        await ensureAgentAlarm();
         return { reset: true };
       });
     }

@@ -1,6 +1,6 @@
 import { mountRunningStatus } from '../ui/running-status.js';
 import { getAgentRoot, setAgentRoot } from '../storage/agent-activity-store.js';
-import { getPersonalTimeBridgeHandle, setPersonalTimeBridgeHandle, deletePersonalTimeBridgeHandle } from '../storage/personal-time-bridge-store.js';
+import { getPersonalTimeBridgeHandle, setPersonalTimeBridgeHandle, deletePersonalTimeBridgeHandle, supportsPersonalTimeBridge } from '../storage/personal-time-bridge-store.js';
 import { onboardingStep, parseRepositoryTarget, selectOnlyEligibleRepository, settleBeforeDeadline } from './onboarding-flow.js';
 import { invoicingSettings, normalizeInvoicingSettings, normalizeProjects, parseRateFields } from '../domain/local-settings.js';
 import { taskPeriodRange } from '../domain/tasks.js';
@@ -3694,8 +3694,7 @@ async function checkSignInRecovery() {
 let personalTimeBridgeHandle = null;
 let personalTimeBridgePermission = 'unknown';
 let personalTimeBridgeBusy = true;
-const personalTimeBridgeSupported = typeof window.showDirectoryPicker === 'function'
-  && window.isSecureContext && typeof indexedDB !== 'undefined';
+const personalTimeBridgeSupported = supportsPersonalTimeBridge();
 
 function personalTimeBridgeFeedback(text, kind = '') {
   const node = $('personal-time-bridge-feedback');
