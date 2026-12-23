@@ -652,6 +652,15 @@ export class GitHubClient {
     }
   }
 
+  async assertPrivateRepositoryIdentity({ signal } = {}) {
+    const repository = await this.request(`/repos/${encodeURIComponent(this.owner)}/${encodeURIComponent(this.repo)}`, { signal });
+    if (repository?.private !== true || !Number.isSafeInteger(this.expectedRepositoryId)
+        || repository.id !== this.expectedRepositoryId) {
+      throw new GitHubApiError('The configured private time repository identity changed.', 404, 'repository_identity_changed');
+    }
+    this.assertCanonicalCoordinates(repository);
+  }
+
   async assertDestinationReachable() {
     if (this.expectedRepositoryId === null) {
       throw new GitHubApiError('The configured GitHub repository identity has not been verified.', 409, 'repository_identity_unverified');

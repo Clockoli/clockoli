@@ -14,6 +14,7 @@ test('Git refresh reuses immutable files, handles corrections and removals, and 
   };
   const corrected = texts[0].replace('"value":"100"', '"value":"101"');
   const github = {
+    async assertPrivateRepositoryIdentity() {},
     async listTextFilesSnapshot(prefix, { etag, includeMode }) {
       networkCalls++;
       assert.equal(prefix, 'agents/');

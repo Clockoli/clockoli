@@ -40,6 +40,12 @@ export class GitAIReader {
       throw error;
     }
     if (snapshot.notModified && cached) return this.result(cached, false);
+    try {
+      await github.assertPrivateRepositoryIdentity({ signal });
+    } catch (error) {
+      if (cached && temporary(error)) return this.result(cached, true);
+      throw error;
+    }
     if (!Array.isArray(snapshot.files) || !sha.test(snapshot.headSha) || snapshot.files.length > 2400) {
       throw new Error('Invalid AI repository snapshot');
     }
