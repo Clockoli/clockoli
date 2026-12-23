@@ -186,14 +186,14 @@ test('visible, restored and foreground pages refresh without an old response win
   doc.hidden = false;
   doc.dispatchEvent(new Event('visibilitychange'));
   assert.equal(waiting.length, 2);
-  waiting.pop()({ ok: true, data: { generated: 2 } });
-  waiting.pop()({ ok: true, data: { generated: 1 } });
+  waiting.pop()({ ok: true, data: { generated: 2, tasks: [], work: [] } });
+  waiting.pop()({ ok: true, data: { generated: 1, tasks: [], work: [] } });
   await Promise.resolve();
   win.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
-  waiting.pop()({ ok: true, data: { generated: 3 } });
+  waiting.pop()({ ok: true, data: { generated: 3, tasks: [], work: [] } });
   await Promise.resolve();
   tick();
-  waiting.pop()({ ok: true, data: null });
+  waiting.pop()({ ok: true, data: {} });
   await Promise.resolve();
   assert.deepEqual(seen, [2, 3, undefined]);
 });

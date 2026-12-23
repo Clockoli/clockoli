@@ -309,8 +309,9 @@ export function observeTaskWork(onChange, initialPeriod) {
     let data = null;
     try {
       const result = await chrome.runtime.sendMessage({ type: 'GET_TASK_WORK', ...(period && { from: period.start, to: period.end }) });
-      if (result?.ok) data = result.data;
-    } catch { /* A missing bridge must never block the human calendar. */ }
+      const work = result?.data;
+      if (result?.ok && Array.isArray(work?.work) && Array.isArray(work?.tasks)) data = work;
+    } catch { /* Unavailable AI data must never block the human calendar. */ }
     if (sequence !== request) return;
     const revision = JSON.stringify([data?.revisions, data?.stale, data?.unavailable, data?.from, data?.to,
       data?.generated, data?.health?.partial, data?.health?.publication, data?.tasks]);
