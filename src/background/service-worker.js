@@ -15,7 +15,7 @@ import { ChromeStore } from '../storage/chrome-store.js';
 import { getPersonalTimeBridgeHandle } from '../storage/personal-time-bridge-store.js';
 import { readPersonalTimeSnapshot } from '../services/personal-time-snapshot.js';
 import { writePersonalTimeTransport } from '../services/personal-time-transport.js';
-import { readTaskWork, servicePersonalTimeBridge } from './personal-time-bridge.js';
+import { servicePersonalTimeBridge } from './personal-time-bridge.js';
 import { IndexedDbBackend } from '../storage/chrome-store.js';
 import { classifySemantic } from '../agents/semantic-matching.js';
 import { githubTask } from '../agents/task-matching.js';
@@ -58,11 +58,14 @@ import { discoverUserStorageBranches, verifyRestoredStorageBranch } from '../ser
 import { taskWorkRequest, addTimeForSender, agentCollectorRequest, agentMatchingRequest, agentMatchingStatusRequest, agentSemanticRequest, agentWorkflowRequest, assertMessageAllowed, cachedViewRequest, dayRangeForSender, destinationIdForCompletedMutation, entryTaskSearchForSender, optionalBillable, requestedStartDestinationId, taskUrlForParticipantLoad, taskUrlForStart, taskUrlForTimelineSwitch, weekRangeForSender } from './message-policy.js';
 import { activeDestinationId, requireConfiguredDestinationId, resolveStartDestinationId, selectReadDestinations, syncPendingAll } from './destination-runtime.js';
 import { emitClockifyMigrationProgress, isClockifyProgressRequestId, registerClockifyMigrationProgressPort } from './clockify-migration-progress.js';
+import { GitAIReader } from '../services/git-ai.js';
+import { projectAI } from '../domain/git-ai-records.js';
 import { SerialExecutor } from './serial-executor.js';
 import { ClockifyGitHubRequestCounter } from './clockify-github-request-counter.js';
 import { ConfigurationLoadCoordinator, finalizeTaskLoad, refreshTaskState } from './task-load.js';
 
 const store = new ChromeStore();
+const gitAI = new GitAIReader(new IndexedDbBackend(undefined, 'clockoli-git-ai-cache'));
 const executor = new SerialExecutor();
 const acceptanceExecutor = new SerialExecutor();
 const loadCoordinator = new ConfigurationLoadCoordinator(executor);
@@ -732,6 +735,49 @@ async function loadTaskParticipants(message, sender, extensionOrigin) {
   reportLoads.set(loadKey, { controller, promise });
   try { return await promise; }
   finally { if (reportLoads.get(loadKey)?.promise === promise) reportLoads.delete(loadKey); }
+}
+
+async function loadGitTaskWork(range) {
+  const snapshot = await configuredSnapshot({ localOnly: true });
+  const { auth } = snapshot;
+  if (!auth) return null;
+  const end = Date.now();
+  range ??= { start: end - 30 * 86400000, end };
+  const result = { source: 'git', from: range.start, to: range.end, generated: null, tasks: [], work: [],
+    revisions: [], stale: false, unavailable: false };
+  for (const config of selectReadDestinations(snapshot)) {
+    const owner = /^clockoli\/users\/([1-9]\d*)$/.exec(config.branch)?.[1];
+    const expected = config.restoredStorageUserId ?? auth.githubUserId;
+    if (!owner || !config.repoId || (expected != null && owner !== String(expected))) continue;
+    const github = githubForConfig(config);
+    const key = JSON.stringify([config.repoId, config.branch]);
+    const authority = JSON.stringify([snapshot.authGeneration, snapshot.generation, config.id]);
+    let ai;
+    try {
+      ai = await gitAI.load(github, key, authority);
+    } catch {
+      result.unavailable = true;
+      continue;
+    }
+    result.revisions.push(ai.revision);
+    result.stale ||= ai.stale;
+    if (!ai.records.length) continue;
+    for (const r of ai.records) result.generated = Math.max(result.generated ?? 0, r.updated);
+    const user = await destinationUser(config, auth);
+    const human = user ? await new ReportService({ github, cache: store, cacheGeneration: snapshot.generation })
+      .loadUserRange({ startDate: '0001-01-01', endDate: new Date(Math.min(253402300799999, range.end + 86400000)).toISOString().slice(0, 10) },
+        user, {}, { maxFiles: 240, maxBytes: 100 * 1024 * 1024, maxRecords: 500000 }).catch(() => null) : null;
+    const scopedHuman = human?.filter(row => Date.parse(row.endedAt) > range.start && Date.parse(row.startedAt) < range.end)
+      .map(row => ({ ...row, startedAt: new Date(Math.max(range.start, Date.parse(row.startedAt))).toISOString(),
+        endedAt: new Date(Math.min(range.end, Date.parse(row.endedAt))).toISOString() }));
+    const projection = projectAI(ai.records, scopedHuman ?? [], config.id + ':', range);
+    result.tasks.push(...projection.tasks.map(task => ({ ...task, destinationId: config.id, humanAvailable: human != null })));
+    const firstTask = result.tasks.length - projection.tasks.length;
+    for (const row of projection.work) result.work.push({ ...row, tasks: row.tasks.map(id => firstTask + id) });
+  }
+  const current = await configuredSnapshot({ localOnly: true });
+  if (!current.auth || current.authGeneration !== snapshot.authGeneration || current.generation !== snapshot.generation) return null;
+  return result;
 }
 
 async function loadTimes(message, sender) {
@@ -1437,8 +1483,7 @@ async function handle(message, sender) {
   assertMessageAllowed(message.type, sender, extensionOrigin);
   if (globalThis.clockoliLocalDataTransitioning) throw new Error('Clockoli is reloading after a local data change.');
   if (message.type === 'GET_TASK_WORK') {
-    taskWorkRequest(message, sender, extensionOrigin);
-    return readTaskWork({ getHandle: getPersonalTimeBridgeHandle, store });
+    return loadGitTaskWork(taskWorkRequest(message, sender, extensionOrigin));
   }
   if (message.type === 'AGENT_MATCHING_STATUS') {
     agentMatchingStatusRequest(message, sender, extensionOrigin);
@@ -1944,6 +1989,7 @@ async function handle(message, sender) {
     try {
       if (pendingPull) await pendingPull.catch(() => {});
       const result = await store.clearLocalCache();
+      await gitAI.clear();
       destinationValidationCache.clear();
       return result;
     } finally {

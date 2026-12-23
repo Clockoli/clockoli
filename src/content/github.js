@@ -1173,6 +1173,7 @@
       selectedTimesCalendarLoadingId = null;
     }
     const nextWeek = weekWindow(range.start).start;
+    if (timesMode) window.dispatchEvent(new CustomEvent('clockoli:task-work-range', { detail: range }));
     (timesMode ? shadow : shadow)?.querySelector('.timeline-edit-error')?.remove();
     const previousWeek = selectedWeekStart;
     const previousActivityView = activityTimelineView, previousTimelineView = timelineView;

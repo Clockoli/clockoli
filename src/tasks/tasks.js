@@ -307,7 +307,7 @@ function rebuildList(tasks) {
       title.textContent = task.title; title.title = task.title; title.setAttribute('style', `color:${taskColor(task)}`); copy.append(title);
     }
     copy.append(url);
-    const resources = taskWorkButton?.(task.taskUrl);
+    const resources = taskWorkButton?.(task.taskUrl, task.destinationId);
     if (resources) copy.append(resources);
     const timeRepository = task.timeRepository || task.timeRepositories?.[0];
     if (state.timeRepositoryCount > 1 && !navigable && timeRepository) {

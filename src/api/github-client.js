@@ -709,7 +709,7 @@ export class GitHubClient {
     return (await this.listRepositoryEntries(options)).filter(item => item.type === 'blob').map(item => item.path).sort();
   }
 
-  async listTextFilesSnapshot(prefix = '', { etag = '', signal, includeActive = '', includePaths = [], headSha = null } = {}) {
+  async listTextFilesSnapshot(prefix = '', { etag = '', signal, includeActive = '', includePaths = [], headSha = null, includeMode = false } = {}) {
     if (typeof prefix !== 'string' || prefix.startsWith('/') || prefix.includes('..') || prefix.includes('\\')) throw new Error('Invalid GitHub content prefix');
     if (prefix) encodePath(prefix.endsWith('/') ? prefix.slice(0, -1) : prefix);
     if (includeActive) encodePath(includeActive);
@@ -730,9 +730,9 @@ export class GitHubClient {
     }
     const commit = await this.request(`${base}/git/commits/${encodeURIComponent(headSha)}`, { signal });
     const tree = await this.request(`${base}/git/trees/${encodeURIComponent(commit.tree?.sha)}?recursive=1`, { signal });
-    if (tree.truncated) throw new GitHubApiError('Repository tree is too large to generate reports', 422);
+    if (tree.truncated || !Array.isArray(tree.tree)) throw new GitHubApiError('Repository tree is invalid or too large to generate reports', 422);
     const files = (tree.tree ?? []).filter(item => item.type === 'blob' && ((item.path.startsWith(prefix) && item.path.endsWith('.jsonl')) || (includeActive && item.path === includeActive) || extraPaths.has(item.path)))
-      .map(({ path, sha, size }) => ({ path, sha, ...(Number.isSafeInteger(size) && size >= 0 ? { size } : {}) })).sort((a, b) => a.path.localeCompare(b.path));
+      .map(({ path, sha, size, mode }) => ({ path, sha, ...(includeMode && { mode }), ...(Number.isSafeInteger(size) && size >= 0 ? { size } : {}) })).sort((a, b) => a.path.localeCompare(b.path));
     return { notModified: false, etag: snapshotEtag, headSha: headSha || '', files };
   }
 

@@ -72,6 +72,7 @@ const EXPECTED_RUNTIME_INVENTORY = [
   'src/content/github.js',
   'src/content/task-timeline-component.js',
   'src/domain/bulk-time.js',
+  'src/domain/git-ai-records.js',
   'src/domain/invoicing.js',
   'src/domain/join-invitation.js',
   'src/domain/local-settings.js',
@@ -107,6 +108,7 @@ const EXPECTED_RUNTIME_INVENTORY = [
 
   'src/services/configuration.js',
   'src/services/exchange-rates.js',
+  'src/services/git-ai.js',
   'src/services/github-app-onboarding.js',
   'src/services/onboarding-coordinator.js',
   'src/services/personal-time-relationships.js',

@@ -66,10 +66,16 @@ export function assertMessageAllowed(type, sender, extensionOrigin) {
 }
 
 export function taskWorkRequest(message, sender, extensionOrigin) {
-  if (message?.type !== 'GET_TASK_WORK' || Object.keys(message).length !== 1 ||
+  if (message?.type !== 'GET_TASK_WORK' ||
       assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
       !['src/times/times.html', 'src/tasks/tasks.html'].some(path => sender.url === extensionOrigin + path))
     throw new Error('Invalid task work request');
+  const fields = Object.keys(message).sort().join(',');
+  if (fields === 'type') return null;
+  if (fields !== 'from,to,type' || !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to)
+      || message.from < 0 || message.to > 253402300799999 || message.from >= message.to
+      || message.to - message.from > 32 * 86400000) throw new Error('Invalid task work period');
+  return { start: message.from, end: message.to };
 }
 
 export function agentMatchingStatusRequest(message, sender, extensionOrigin) {
