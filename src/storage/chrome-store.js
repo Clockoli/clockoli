@@ -465,8 +465,12 @@ export class ChromeStore {
     return { localStorage: backup.localStorage, githubLogin, authRestore };
   }
 
-  async resetFullLocalData() {
-    await this.backend.replaceAllEntries([]);
+  async resetFullLocalData({ preserveTrackingRevision = true } = {}) {
+    await this.backend.replaceAllEntries([], preserveTrackingRevision ? {
+      readKeys: [TRACKING_REVISION, 'dataVersion'],
+      prepare: (_, current) => current.dataVersion === 5 || current[TRACKING_REVISION] !== undefined
+        ? [[TRACKING_REVISION, nextTrackingRevision(current[TRACKING_REVISION])]] : [],
+    } : undefined);
     await this.resetDerivedData?.();
   }
 

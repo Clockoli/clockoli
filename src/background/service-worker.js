@@ -2012,7 +2012,8 @@ async function handle(message, sender) {
     if (message.type === 'RESET_FULL_LOCAL_DATA') {
       if (Object.keys(message).length !== 1) throw new Error('Invalid local reset request.');
       return replaceFullLocalData(async () => {
-        await store.resetFullLocalData();
+        // The worker invalidates in-flight bridge captures before a full reset.
+        await store.resetFullLocalData({ preserveTrackingRevision: false });
         return { reset: true };
       });
     }
