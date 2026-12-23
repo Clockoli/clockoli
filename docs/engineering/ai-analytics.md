@@ -1,6 +1,6 @@
 # AI Analytics
 
-The extension’s **AI Analytics** page provides Overview, Tasks, Agents & Models, and Timeline. Its Git data, scopes, and time and token arithmetic are shared with Activity. Choose a date preset or custom dates, then filter by person, task repository, task, agent, or reported model. The page follows the Reports timezone preference. Activity links retain the calendar’s local date basis.
+The extension’s **AI Analytics** page provides Overview, Tasks, Agents & Models, and Timeline. Its Git data, scopes, and time and token arithmetic are shared with Activity. Choose a date preset or a custom range of up to 366 days, then filter by person, task repository, task, agent, or reported model. The page follows the Reports timezone preference. Activity links retain the calendar’s local date basis.
 
 **People** initially shows the signed-in account’s connected storage. **Team activity** discovers personal branches through the same branch-metadata validation as Reports. A teammate can be selected after discovery. Team reads require the existing repository grant and a valid branch ownership marker. PAT mode remains personal. An interactive read skips team expansion if a time repository has more than 24 verified personal branches and identifies the result as partial. The repository filter uses the work item’s GitHub repository; multiple configured time repositories can contribute to the same canonical task.
 

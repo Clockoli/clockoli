@@ -48,10 +48,24 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     const shot=async name=>{if(folder)await page.screenshot({path:join(folder,name+'.png'),fullPage:true});};
     await page.addInitScript(data=>{
       const send=chrome.runtime.sendMessage.bind(chrome.runtime);
+      const inActivity=location.pathname==='/src/times/times.html';
+      if (inActivity) {
+        const attachShadow=Element.prototype.attachShadow;
+        Element.prototype.attachShadow=function(options){ return attachShadow.call(this,{...options,mode:'open'}); };
+      }
+      const date='2026-12-22';
+      const timeEntry={
+        id:'test-entry', taskUrl:data.tasks[0].url, taskTitle:data.tasks[0].title, entryDate:date, timezone:'UTC',
+        startedAt:date+'T11:00:00Z', endedAt:date+'T13:00:00Z', durationSeconds:7200,
+        _path:'times/2026-12/alice.jsonl', _sha:'fixture', _index:0, destinationId:'fixture',
+      };
       globalThis.fixtureState={calls:0,mode:location.hash.includes('fixtureLoad')?'loading':'normal'};
       const respond=(result,cb)=>cb?(cb(result),undefined):Promise.resolve(result);
       chrome.runtime.sendMessage=(message,...args)=>{
         const callback=args.find(x=>typeof x==='function');
+        if(inActivity && message.type==='GET_ACTIVITY_VIEW_MODE') return respond({ok:true,data:{mode:'calendar'}},callback);
+        if(inActivity && ['GET_PAGE_STATE','GET_STATE','LOAD_RECENT','LOAD_TIMES','LOAD_WEEK'].includes(message.type))
+          return respond({ok:true,data:{configured:true,active:null,recent:[timeEntry],pendingWrites:[],pendingCount:0,projects:[]}},callback);
         if(message.type==='GET_LOCAL_PREFERENCES') return respond({ok:true,data:{reportingUtc:true}},callback);
         if(message.type==='LOAD_AI_ANALYTICS'){
           fixtureState.calls++;
@@ -169,9 +183,17 @@ test('Analytics renders all views, keeps filters and updates without extra reads
     await page.locator('#fixture-task-work').click();
     const dialog=page.getByRole('dialog');
     await expect(dialog.getByRole('link',{name:'View AI analytics'})).toHaveAttribute('href',/view=tasks/);
-    await shot('activity-detail');
+    await shot('top-task-dialog');
     await dialog.getByRole('link',{name:'View AI analytics'}).click();
     await expect(page.getByRole('heading',{name:'Requests linked to this task'})).toBeVisible();
+    await page.goto(base+'times/times.html');
+    const publishedDay=page.locator('.work-day').filter({hasText:/AI /}).and(page.getByRole('button',{name:/Human 2h.*Published to Git/}));
+    await publishedDay.click();
+    const dayDialog=page.getByRole('dialog');
+    await expect(dayDialog.getByRole('link',{name:'View AI analytics'})).toHaveAttribute('href',/from=2026-12-22&to=2026-12-22&basis=local/);
+    await shot('activity-detail');
+    await dayDialog.getByRole('link',{name:'View AI analytics'}).click();
+    await expect(page.locator('#range-label')).toHaveText(/Dec 22 · Europe\/Podgorica/);
     expect(errors).toEqual([]);
     if(process.env.ANALYTICS_MEASURE) console.log(JSON.stringify(timing));
   } finally {
