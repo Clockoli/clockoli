@@ -333,7 +333,7 @@ const railStyle = `
     .work-rail { position:absolute; width:6px; pointer-events:none; z-index:9; overflow:hidden; }
     .work-mark { position:absolute; left:0; width:6px; border-radius:1px; pointer-events:auto; }
     .work-overlap {
-      background:repeating-linear-gradient(140deg, var(--tt-muted) 0 2px, var(--tt-panel) 2px 4px);
+      background:color-mix(in srgb, var(--tt-muted) 80%, var(--tt-panel));
     }
     .work-overlap-tip {
       position:fixed; inset:auto; margin:0; padding:10px 12px; max-width:min(320px, calc(100vw - 16px));
