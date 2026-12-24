@@ -371,21 +371,23 @@ test('weekly task work keeps the human grid, shows independent runs and opens de
         work: [row, { ...row, end: day + 8.5 * hour }, { ...row, request: 2, end: day + 32 * hour },
           { ...row, request: 3, duration: null, end: day + 33 * hour, tokens: null }] };
       api.setTaskWork(calendarWork(data));
-      const mark = root.querySelector('.work-mark');
+      const marks = root.querySelectorAll('.work-mark');
+      const mark = root.querySelector('.work-rail[data-day="' + day + '"] .work-mark:last-child');
       const card = root.querySelector('.calendar-task[data-segment-start="' + (day + 12 * hour) + '"]');
       const early = root.querySelector('.calendar-task[data-segment-start="' + (day + 7 * hour) + '"]');
-      const color = document.createElement('div');
-      color.style.background = card.style.getPropertyValue('--clockoli-task-color');
-      const result = { before, after: grid(), count: root.querySelectorAll('.work-mark').length,
-        same: color.style.backgroundColor === mark.style.backgroundColor, width: mark.getBoundingClientRect().width,
-        independent: root.querySelector('.work-rail[data-day="' + (day + 24 * hour) + '"] .work-mark') !== null,
-        unknown: root.querySelectorAll('.work-point').length, entry: card.querySelector('.work-entry')?.textContent,
+      const result = { before, after: grid(), count: marks.length,
+        taskColor: mark.style.getPropertyValue('--work-color'),
+        cardColor: card.style.getPropertyValue('--clockoli-task-color'),
+        singleRail: [...marks].every(segment => segment.offsetLeft === 0 && segment.offsetWidth === 6),
+        independentMarks: root.querySelectorAll('.work-rail[data-day="' + (day + 24 * hour) + '"] .work-mark').length,
+        entry: card.querySelector('.work-entry')?.textContent,
         early: early.querySelector('.work-entry')?.textContent, earlyHint: early.querySelector('.work-entry')?.title,
         hint: card.querySelector('.work-entry')?.getAttribute('aria-label'),
         visible: [early, card].every(el => el.querySelector('.work-entry')?.getBoundingClientRect().width > 0) };
       card.querySelector('.work-entry')?.click();
       result.period = document.querySelector('dialog[open] .work-period')?.textContent;
       result.selection = document.querySelector('dialog[open] .work-selection')?.textContent;
+      result.coverage = document.querySelector('dialog[open]').textContent;
       document.querySelector('dialog[open]')?.close();
       // A simultaneous run on a different task counts only in the header.
       api.setTaskWork(calendarWork({ ...data, tasks: [...data.tasks, { title: 'Other', url: url + '0', human: [] }],
@@ -408,10 +410,13 @@ test('weekly task work keeps the human grid, shows independent runs and opens de
     });
     expect(result.before).toHaveLength(7);
     expect(result.after).toEqual(result.before);
-    expect(result).toMatchObject({ count: 3, width: 6, independent: true, same: true, unknown: 1,
+    expect(result).toMatchObject({ count: 3, singleRail: true, independentMarks: 1,
       entry: 'Human 4:00 · AI 1:00', early: 'Human 1:00 · AI 0:30', visible: true,
       other: 'Human 4:00 · AI 1:00', day: 'AI 3:00', outside: 0, outsideDay: 'AI 0:30',
       clickable: true, cleared: 0 });
+    expect(result.taskColor).toBeTruthy();
+    expect(result.taskColor).toBe(result.cardColor);
+    expect(result.coverage).toContain('1 record with unknown execution time');
     expect(result.hint).toContain('AI during this entry · 1h');
     expect(result.earlyHint).toContain('AI during this entry · 30m');
     expect(result.period).toMatch(/Task totals.*Nov 25, 2026.*Nov 27, 2026.*local/);
