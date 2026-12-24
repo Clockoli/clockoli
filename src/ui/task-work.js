@@ -474,7 +474,8 @@ export function calendarWork(data) {
       const layout=calendarRailLayout(marks);
       rail.style.width=layout.width+'px';
       rail.style.left='calc('+header.style.left+' + '+header.style.width+' - '+(layout.width+1)+'px)';
-      for (const band of [...layout.lanes,...layout.overflow]) {
+      for (const item of [...layout.lanes,...layout.overflow]) {
+        const band=item.marks?.length===1 ? { ...item.marks[0], lane:item.lane } : item;
         const mark=band.marks
           ? action('work-mark work-overflow','',band.marks.length+' additional AI intervals',()=>showConcurrent(data,band.marks))
           : action('work-mark','',band.label,()=>band.row.tasks.length>1 ? showConcurrent(data,[band]) : showTask(data,band.row.tasks[0],band.row));
