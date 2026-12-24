@@ -2,9 +2,9 @@ import { taskPeriodRange } from '../domain/tasks.js';
 import { exactSum, filterWork, inRange, intervalOf, measured, summarize } from '../domain/ai-work.js';
 import { metricDefinitions } from '../domain/ai-analytics.js';
 import { dayKey } from '../domain/ai-analytics-dates.js';
-import { resourceProfile, taskIdentity } from '../domain/task-explorer.js';
+import { resourceProfile, taskDisplayTitle, taskIdentity } from '../domain/task-explorer.js';
 import { pricingOrigin } from '../domain/ai-pricing.js';
-import { formatCost, pricingNote, externalLink } from '../analytics/components.js';
+import { formatMetric, pricingNote, externalLink } from '../analytics/components.js';
 import { modelBreakdown } from '../analytics/views.js';
 export { filterWork, inRange, summarize } from '../domain/ai-work.js';
 
@@ -71,22 +71,28 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
   const dialog = node('dialog','task-work work-profile');
   dialog.setAttribute('aria-labelledby','work-name');
   const target = data.tasks[task];
-  const label = node('h2','',target?.title || target?.url || date(day) + ' · All tracked tasks');
+  const identity=taskIdentity(target?.url);
+  const label = node('h2','',target && taskDisplayTitle(target,identity) || target?.url || date(day) + ' · All tracked tasks');
   label.id = 'work-name';
   const note = day == null ? taskPeriod(data) : 'Daily totals · ' + date(day);
-  dialog.append(action('work-close','×','Close details',()=>dialog.close()),label,node('p','work-period',note));
-  if (entry) dialog.append(node('p','work-selection',entry));
+  dialog.append(action('work-close','×','Close details',()=>dialog.close()),label);
+  if (identity) dialog.append(node('p','work-period',identity.reference + ' · ' + identity.repository));
+  if (entry) {
+    const selection=node('section','work-entry-details');
+    selection.append(node('h3','','Selected calendar entry'),node('p','work-selection',entry));
+    dialog.append(selection);
+  }
   if (interval) {
     const span = intervalOf(interval);
     const stamp = date(interval.end) + ' · ' + (span ? clock(span[0]) + ' – ' + clock(span[1]) : clock(interval.end));
     dialog.append(node('p','work-selection',stamp + ' · ' + agentName(interval.agent) + ' · ' + modelName(interval)));
   }
+  dialog.append(node('p','work-period',note));
   const content=node('div','profile-content');
   const coverage=node('details','work-extra profile-coverage');
   coverage.append(node('summary','','Measurement and pricing details'));
   const priceInfo=node('div','work-foot profile-pricing');
   coverage.append(priceInfo);
-  const identity=taskIdentity(target?.url);
   const link = new URL('../analytics/analytics.html', import.meta.url);
   const from=day??data.from, end=day==null? Math.max(from,periodEnd(data)-1):day;
   const route = new URLSearchParams({from:dayKey(new Date(from)),to:dayKey(new Date(end)),basis:'local'});
@@ -100,6 +106,7 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
     if (!dialog.open) return;
     const wasOpen=content.querySelector('.model-breakdown')?.open;
     const modelCoverageOpen=content.querySelector('.model-coverage')?.open;
+    const metric=content.querySelector('.model-distribution-select')?.value;
     const profile = resourceProfile(rows,human,prices?.catalog,incomplete);
     const metrics=node('dl','profile-metrics');
     const background=exactSum(rows.filter(row=>row.basis==='background-tool' && measured(row)), 'duration');
@@ -108,7 +115,7 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
       ['AI execution',duration(profile.execution),profile.partialTime && profile.execution!=null],
       ['Human turns',number(profile.turns),profile.incompleteTurns && profile.turns!=null],
       ['Native tokens',number(profile.tokens),profile.partialTokens && profile.tokens!=null],
-      ['Est. API cost',formatCost(profile.cost),false],
+      ['Est. API cost',formatMetric(profile.cost.value,'cost'),profile.cost.state==='partial'],
     ];
     for (const [caption,value,partial] of values) {
       const wrapper=node('div','');
@@ -120,15 +127,15 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
       if (caption==='Est. API cost') wrapper.title=pricingNote(profile.cost);
       metrics.append(wrapper);
     }
-    const breakdown=modelBreakdown(profile);
+    const breakdown=modelBreakdown(profile,{metric});
     breakdown.open=Boolean(wasOpen);
     const modelCoverage=breakdown.querySelector('.model-coverage');
     if (modelCoverage) modelCoverage.open=Boolean(modelCoverageOpen);
     content.replaceChildren(metrics,breakdown);
     priceInfo.replaceChildren();
     if (values.some(value=>value[2])) priceInfo.append(node('p','','Partial values show the available measurements. Some activity is missing.'));
-    if (incomplete) content.append(node('p','work-foot','Some Git data could not be refreshed.'));
-    if (background != null) content.append(node('p','work-foot','AI execution includes '+duration(background)+' of background tool lifetime. Concurrent operations can overlap.'));
+    if (incomplete) priceInfo.append(node('p','','Some Git data could not be refreshed.'));
+    if (background != null) priceInfo.append(node('p','','AI execution includes '+duration(background)+' of background tool lifetime. Concurrent operations can overlap.'));
     if (profile.shared) priceInfo.append(node('p','','Shared work appears in each linked task and counts once in daily totals.'));
     if (prices?.asOf) {
       const source=node('p','');

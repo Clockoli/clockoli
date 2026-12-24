@@ -8,15 +8,16 @@ const form=document.querySelector('#filters'), fields=form.elements;
 const plot=document.querySelector('#plot'), notice=document.querySelector('#notice');
 const source=document.querySelector('#source'), refresh=document.querySelector('#refresh');
 const axisX=document.querySelector('#axis-x'), axisY=document.querySelector('#axis-y'), scale=document.querySelector('#axis-scale');
+const axisPreset=document.querySelector('#axis-preset');
 const picker=document.querySelector('#pick-task'), add=document.querySelector('#pick-add');
 const coverageDetails=document.querySelector('#coverage-details'), coverageList=document.querySelector('#coverage-list');
 const enablePrices=document.querySelector('#enable-prices'), pricingDate=document.querySelector('#pricing-date');
 const route=new URLSearchParams(location.hash.slice(1));
 const initialTask=taskIdentity(route.get('task'))?.url;
-const ui={ selected:initialTask?[initialTask]:[], repository:'',model:'',search:'', x:'turns', y:'tokens', scale:'auto' };
+const ui={ selected:initialTask?[initialTask]:[], repository:'',model:'',search:'', x:'turns', y:'tokens', scale:'auto', modelMetric:'tokens' };
 let utc=false, prices=null, dataset=null, profiles=[], activeRange=null, loadedRange=null;
 let generation=0, requestInFlight=false, lastRefresh=0, failed=false, preferencesReady=false, chosenAxes=false;
-let focusPoint=null, lastWidth=0;
+let focusPoint=null, lastPlotSize='';
 const custom={from:route.get('from'),to:route.get('to')};
 const send=message=>chrome.runtime.sendMessage(message);
 const option=(...args)=>setOptions(...args);
@@ -41,6 +42,7 @@ function plotStatus(text) {
 }
 
 function draw() {
+  axisPreset.value=ui.x==='turns'&&['tokens','cost','human'].includes(ui.y)?ui.y:'';
   if(!dataset || !loadedRange || activeRange?.history!==loadedRange.history || !loadedRange.history && (activeRange?.start!==loadedRange.start || activeRange?.end!==loadedRange.end)) {
     plotStatus(failed?'Task data is unavailable for this period. Try Refresh.':'Reading confirmed work from Git…');
     comparison(document.querySelector('#comparison'),[],{});
@@ -77,6 +79,10 @@ function draw() {
   }
   comparison(document.querySelector('#comparison'), selected,{
     remove:toggle, clear:()=>{ui.selected=[];draw();}, period:loadedRange.label,
+    modelMetric:ui.modelMetric,setModelMetric:value=>{
+      ui.modelMetric=value;draw();
+      document.querySelector('.comparison-model-controls select')?.focus({preventScroll:true});
+    },
   });
   if(focusPoint) {
     [...plot.querySelectorAll('[data-point]')].find(el=>el.dataset.point===focusPoint)?.focus({preventScroll:true});
@@ -198,6 +204,17 @@ fields.search.addEventListener('input',()=>{ui.search=fields.search.value;draw()
 for(const [select,key] of [[axisX,'x'],[axisY,'y'],[scale,'scale']]) select.addEventListener('change',()=>{
   ui[key]=select.value;chosenAxes=true;draw();
 });
+axisPreset.addEventListener('change',()=>{
+  if(!axisPreset.value) {
+    axisX.focus();
+    draw();
+    return;
+  }
+  ui.x=axisX.value='turns';
+  ui.y=axisY.value=axisPreset.value;
+  chosenAxes=true;
+  draw();
+});
 picker.addEventListener('change',()=>{add.disabled=!picker.value;});
 add.addEventListener('click',()=>{if(picker.value)toggle(picker.value);});
 refresh.addEventListener('click',()=>{void load();void readPrices();});
@@ -213,11 +230,14 @@ const refreshVisible=()=>{
 document.addEventListener('visibilitychange',refreshVisible);
 window.addEventListener('focus',refreshVisible);
 setInterval(refreshVisible,60000);
-new ResizeObserver(()=>{
-  const width=plot.clientWidth;
-  if(Math.abs(width-lastWidth)<12)return;
-  lastWidth=width;draw();
-}).observe(plot);
+function redrawPlotOnResize() {
+  const size=[plot.clientWidth,plot.clientHeight,devicePixelRatio].join('|');
+  if (size===lastPlotSize) return;
+  lastPlotSize=size;
+  draw();
+}
+new ResizeObserver(redrawPlotOnResize).observe(plot);
+window.addEventListener('resize',redrawPlotOnResize);
 
 async function initialize() {
   option(axisX,metricOptions,ui.x);

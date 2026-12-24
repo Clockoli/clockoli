@@ -9,7 +9,7 @@ const modelColor = model => model.startsWith(':') ? '#768391' : modelColors[
   Array.from(model).reduce((n,c)=>Math.imul(n^c.codePointAt(0),16777619)>>>0,2166136261)%modelColors.length];
 const axisUnit = key => ['human','execution','timePerTurn'].includes(key) ? 1000 : ['cost','costPerTurn'].includes(key) ? .01 : 1;
 const measuredTitle = 'Known measurements in the selected period. Additional resources may be missing.';
-const taskName = task => task.reference + ' · ' + task.title;
+const taskName = task => task.title===task.reference?task.reference:task.reference+' · '+task.title;
 const selectionColor = index => taskColors[index%taskColors.length];
 const selectionBadge = index => String(index+1);
 
@@ -52,12 +52,20 @@ function place(element,x,y) {
   element.style.bottom = y+'%';
 }
 
+const axisNumber = new Intl.NumberFormat('en',{maximumSignificantDigits:3});
+function tickLabel(value,key) {
+  if (!['human','execution','timePerTurn'].includes(key)) return formatMetric(value,key,true);
+  const seconds=Number(value)/1000;
+  const [factor,unit]=seconds>=3600?[3600,'h']:seconds>=60?[60,'m']:[1,'s'];
+  return axisNumber.format(seconds/factor)+unit;
+}
+
 function axisLines(frame, axis, key, domain) {
   const dimension=axis==='x';
   for(const value of domain.ticks) {
     const tick=node('div', 'tick tick-'+axis);
     place(tick,dimension?domain.position(value)*100:0,dimension?0:domain.position(value)*100);
-    tick.append(node('span','', formatMetric(value,key,true)));
+    tick.append(node('span','',tickLabel(value,key)));
     frame.append(tick);
   }
 }
@@ -67,12 +75,32 @@ function tooltip(task, x, y, partial) {
   item.append(node('span','point-reference',task.reference+' · '+task.repository),node('strong','',task.title));
   const metrics=node('dl','point-metrics');
   for (const key of new Set([x,y,'human','execution','turns','tokens'])) {
-    metrics.append(node('dt','',labels[key]),node('dd','',formatMetric(metricValue(task,key),key,true)));
+    metrics.append(node('dt','',labels[key]),node('dd','',formatMetric(metricValue(task,key),key)));
   }
   item.append(metrics);
-  if (task.models.length) item.append(node('span','point-models',task.models.map(m=>modelLabel(m.model)).join(' · ')));
+  if (task.models.length) {
+    const names=task.models.slice(0,3).map(m=>modelLabel(m.model));
+    if (task.models.length>names.length) names.push('+'+(task.models.length-names.length)+' more');
+    item.append(node('span','point-models',names.join(' · ')));
+  }
   if (partial) item.append(node('span','point-models','Plotted value includes known measurements only'));
   return item;
+}
+
+function keepPointTooltipVisible(point, trigger) {
+  const tip=trigger.nextElementSibling;
+  const fit=()=>{
+    tip.style.removeProperty('--tip-x');
+    tip.style.removeProperty('--tip-y');
+    const box=tip.getBoundingClientRect(), edge=8;
+    if (!box.width) return;
+    const x=Math.max(edge,Math.min(box.left,document.documentElement.clientWidth-box.width-edge));
+    const y=Math.max(edge,Math.min(box.top,document.documentElement.clientHeight-box.height-edge));
+    tip.style.setProperty('--tip-x',x-box.left+'px');
+    tip.style.setProperty('--tip-y',y-box.top+'px');
+  };
+  point.addEventListener('pointerenter',fit);
+  trigger.addEventListener('focus',fit);
 }
 
 export function scatter(root, tasks, { x, y, scale, selected, toggle, cluster, width }) {
@@ -139,6 +167,7 @@ export function scatter(root, tasks, { x, y, scale, selected, toggle, cluster, w
       if(members.length>4) pop.append(node('span','', 'Open to see every task'));
       point.append(trigger,pop);
     } else point.append(trigger,tooltip(task,x,y,partial));
+    keepPointTooltipVisible(point,trigger);
     frame.append(point);
     markers.push(trigger);
     if (selectedCount || groups.length<=9) {
@@ -175,7 +204,34 @@ function difference(a,b,key,relativeAllowed=true) {
   return (diff<0?'−':'+')+formatMetric(absolute,key,true)+relative;
 }
 
-export function modelBreakdown(profile) {
+const modelMetrics=[['tokens','Native tokens'],['execution','AI execution'],['cost','Estimated API cost']];
+const shareLabels={tokens:'measured tokens',execution:'measured execution time',cost:'estimated API cost'};
+
+function modelPalette(tasks) {
+  const colors=new Map(), assigned=new Set();
+  for (const id of [...new Set(tasks.flatMap(task=>task.models.map(model=>model.model)))].sort()) {
+    const preferred=modelColor(id), offset=modelColors.indexOf(preferred);
+    const color=id.startsWith(':') ? preferred :
+      [...modelColors.slice(offset),...modelColors.slice(0,offset)].find(candidate=>!assigned.has(candidate)) ?? preferred;
+    colors.set(id,color);
+    assigned.add(color);
+  }
+  return colors;
+}
+
+function compositionSelect(metric) {
+  const select=node('select','model-distribution-select');
+  select.setAttribute('aria-label','Model distribution by');
+  for (const [key,label] of modelMetrics) {
+    const option=node('option','',label);
+    option.value=key;
+    select.append(option);
+  }
+  select.value=metric;
+  return select;
+}
+
+export function modelBreakdown(profile, {metric='tokens', colors=modelPalette([profile]), picker=true}={}) {
   const details=node('details','model-breakdown');
   const summary=node('summary','');
   summary.append(node('span','','Models'),node('span','model-count',String(profile.models.length)));
@@ -184,30 +240,51 @@ export function modelBreakdown(profile) {
     details.append(node('p','profile-note','No model measurements for this period.'));
     return details;
   }
-  const total = profile.models.reduce((sum, model)=>sum+Number(model.tokens??0),0);
-  if (total>0) {
-    const composition=node('div','model-composition');
-    const strip=node('div','model-strip');
-    strip.setAttribute('aria-hidden','true');
-    for (const model of profile.models.filter(model=>model.tokens>0)) {
-      const segment=node('span','');
-      segment.style.flexGrow=String(Number(model.tokens)/total);
-      segment.style.backgroundColor=modelColor(model.model);
-      strip.append(segment);
-    }
-    composition.append(node('span','model-caption','Share of measured tokens'),strip);
-    details.append(composition);
+  const composition=node('div','model-composition');
+  details.append(composition);
+  const selector=picker ? compositionSelect(metric) : null;
+  if (selector) {
+    const controls=node('label','model-controls','Distribution by');
+    controls.append(selector);
+    composition.before(controls);
   }
   const list=node('ul','model-list');
+  const showDistribution=key=>{
+    const total=profile.models.reduce((sum,model)=>sum+Number(metricValue(model,key)??0),0);
+    const strip=node('div','model-strip');
+    strip.setAttribute('aria-hidden','true');
+    const caption=node('p','model-caption',total>0
+      ? 'Share of '+shareLabels[key] : 'Distribution unavailable for this metric');
+    composition.replaceChildren(caption);
+    if (total>0) {
+      for (const model of profile.models) {
+        const value=Number(metricValue(model,key));
+        if (!(value>0)) continue;
+        const segment=node('span','');
+        segment.style.flexGrow=String(value/total);
+        segment.style.backgroundColor=colors.get(model.model);
+        segment.title=modelLabel(model.model)+' · '+formatMetric(metricValue(model,key),key);
+        strip.append(segment);
+      }
+      composition.append(strip);
+    }
+    const incomplete=metricPartial(profile,key) || profile.models.some(model=>metricValue(model,key)==null
+      || key==='cost' && model.cost.state==='partial');
+    if (incomplete) composition.append(node('p','profile-note','Partial coverage · unavailable values excluded'));
+    for (const field of list.querySelectorAll('[data-model-metric]')) {
+      field.classList.toggle('model-focus',field.dataset.modelMetric===key);
+    }
+  };
   for (const model of profile.models) {
     const row=node('li','model-row'), name=node('strong','model-name');
     const indicator=node('span','model-dot');
-    indicator.style.backgroundColor=modelColor(model.model);
+    indicator.style.backgroundColor=colors.get(model.model);
     name.append(indicator,document.createTextNode(modelLabel(model.model)));
     const metrics=node('dl','model-metrics');
     for (const [key,label] of [['execution','Execution'],['turns','Turns'],['tokens','Tokens'],['cost','Est. API cost']]) {
       const value=key==='cost'?model.cost.value:model[key];
       const item=node('div','');
+      item.dataset.modelMetric=key;
       const amount=node('dd','',key==='cost'?formatCost(model.cost):formatMetric(value,key,key==='tokens'));
       amount.title=key==='cost'?pricingNote(model.cost):valueTitle(value,key);
       item.append(node('dt','',label),amount);
@@ -217,6 +294,8 @@ export function modelBreakdown(profile) {
     list.append(row);
   }
   details.append(list);
+  showDistribution(metric);
+  selector?.addEventListener('change',()=>showDistribution(selector.value));
   if (profile.unknownTurns) details.append(node('p','profile-note',profile.unknownTurns+' human turns without an exclusive measured model.'));
   const coverage=node('details','model-coverage');
   coverage.append(node('summary','','Model measurement details'),node('p','profile-note',pricingNote(profile.cost)));
@@ -231,8 +310,7 @@ function valueTitle(value,key) {
   return value==null?'Measurement unavailable':formatMetric(value,key);
 }
 
-const primaryKeys=['human','execution'];
-const resourceKeys=['turns','tokens','cost'];
+const primaryKeys=['human','turns','execution','tokens','cost'];
 const perTurnKeys=['timePerTurn','tokensPerTurn','costPerTurn'];
 
 function profileMetric(task, key, max) {
@@ -252,10 +330,10 @@ function profileMetric(task, key, max) {
     amount.style.width=(Number(metric)/max)*100+'%';
     track.setAttribute('aria-hidden','true');
     track.append(amount);
-    measurement.append(track);
+    field.append(track);
   }
   const caption=({timePerTurn:'AI execution',tokensPerTurn:'Native tokens',costPerTurn:'Est. API cost'})[key]??labels[key];
-  field.append(node('dt','',caption),measurement);
+  field.prepend(node('dt','',caption),measurement);
   return field;
 }
 
@@ -263,7 +341,7 @@ function differences(tasks) {
   const details=node('details','comparison-disclosure');
   const values=node('dl','delta-list');
   details.append(node('summary','','Differences'),node('p','',tasks[1].reference+' compared with '+tasks[0].reference),values);
-  for (const key of [...primaryKeys,...resourceKeys,...perTurnKeys]) {
+  for (const key of [...primaryKeys,...perTurnKeys]) {
     const partial=tasks.some(task=>metricPartial(task,key) || key==='cost'&&task.cost.approximate);
     const delta=difference(...tasks.map(task=>metricValue(task,key)),key,!partial);
     const value=node('dd','',delta);
@@ -276,7 +354,7 @@ function differences(tasks) {
   return details;
 }
 
-export function comparison(root, tasks, { remove, clear, period }) {
+export function comparison(root, tasks, { remove, clear, period, modelMetric='tokens', setModelMetric }) {
   const expanded=new Map([...root.querySelectorAll('.task-profile')].map(profile=>[
     profile.dataset.task,[...profile.querySelectorAll('details')].filter(el=>el.open).map(el=>el.className),
   ]));
@@ -292,11 +370,16 @@ export function comparison(root, tasks, { remove, clear, period }) {
     root.replaceChildren(header,node('p','comparison-empty','Select a point on the chart or choose a task below.'));
     return;
   }
-  const maxExecution=tasks.length>1&&tasks.every(task=>task.execution!=null)
-    ? Math.max(...tasks.map(task=>Number(task.execution))) : 0;
+  const scales=Object.fromEntries(primaryKeys.map(key=>[
+    key,tasks.length>1 ? Math.max(0,...tasks.map(task=>Number(metricValue(task,key)??0))) : 0,
+  ]));
+  const colorByModel=modelPalette(tasks);
+  const controls=node('label','model-controls comparison-model-controls','Model distribution by');
+  const select=compositionSelect(modelMetric);
+  select.addEventListener('change',()=>setModelMetric(select.value));
+  controls.append(select);
   const grid=node('div','profiles');
   grid.dataset.multiple=String(tasks.length>1);
-  if (tasks.length>2) grid.dataset.scroll='true';
   for (const [index,task] of tasks.entries()) {
     const profile=node('article','task-profile'), identity=node('header','profile-identity');
     profile.dataset.task=task.url;
@@ -311,16 +394,14 @@ export function comparison(root, tasks, { remove, clear, period }) {
     close.setAttribute('aria-label','Remove '+task.title);
     identity.append(reference,name,close);
     const primary=node('dl','primary-metrics');
-    primary.append(...primaryKeys.map(key=>profileMetric(task,key,key==='execution'?maxExecution:0)));
-    const resources=node('dl','resource-metrics');
-    resources.append(...resourceKeys.map(key=>profileMetric(task,key)));
+    primary.append(...primaryKeys.map(key=>profileMetric(task,key,scales[key])));
     const intensity=node('div','profile-intensity');
     const ratios=node('dl','intensity-metrics');
     ratios.append(...perTurnKeys.map(key=>profileMetric(task,key)));
     intensity.append(node('h3','','Per turn'),ratios);
-    const models=modelBreakdown(task);
+    const models=modelBreakdown(task,{metric:modelMetric,colors:colorByModel,picker:false});
     models.dataset.taskModels=task.url;
-    profile.append(identity,primary,resources,intensity,models);
+    profile.append(identity,primary,intensity,models);
     const states=expanded.get(task.url)??[];
     for (const details of profile.querySelectorAll('details')) details.open=states.includes(details.className);
     grid.append(profile);
@@ -342,5 +423,5 @@ export function comparison(root, tasks, { remove, clear, period }) {
   }
   disclosures.push(notes);
   for (const details of disclosures) details.open=openDisclosures.includes(details.dataset.section);
-  root.replaceChildren(header,grid,...disclosures);
+  root.replaceChildren(header,controls,grid,...disclosures);
 }

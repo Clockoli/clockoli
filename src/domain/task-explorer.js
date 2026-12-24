@@ -90,6 +90,14 @@ export function taskIdentity(url) {
   return { url: canonical, repository, number, reference: (kind.toLowerCase() === 'pull' ? 'PR #' : '#') + number };
 }
 
+export function taskDisplayTitle(task, identity) {
+  if (!task.title || task.title===task.url || !identity) return task.title;
+  const pieces=task.title.split(' · ');
+  const generatedReference=/^(Issue|Pull Request) #([1-9]\d*)$/i.exec(pieces.at(-2)??'');
+  return generatedReference?.[2]===identity.number && pieces.at(-1)?.toLowerCase()===identity.repository.toLowerCase()
+    ? pieces.slice(0,-2).join(' · ') : task.title;
+}
+
 export function taskProfiles(dataset, range, catalog) {
   const byURL = new Map(), byIndex = new Map();
   for (const [index, task] of dataset.tasks.entries()) {
@@ -98,10 +106,7 @@ export function taskProfiles(dataset, range, catalog) {
     if (!byURL.has(identity.url)) byURL.set(identity.url, { ...identity, title: '', human: 0, rows: [], hasHuman: false });
     const entry = byURL.get(identity.url);
     if (!entry.title && task.title && task.title !== task.url) {
-      const pieces = task.title.split(' · ');
-      const generatedReference = /^(Issue|Pull Request) #([1-9]\d*)$/i.exec(pieces.at(-2) ?? '');
-      entry.title = generatedReference?.[2] === identity.number && pieces.at(-1)?.toLowerCase() === identity.repository.toLowerCase()
-        ? pieces.slice(0,-2).join(' · ') : task.title;
+      entry.title = taskDisplayTitle(task,identity);
     }
     byIndex.set(index, entry);
   }

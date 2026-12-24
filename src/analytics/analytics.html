@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>AI Analytics · Clockoli</title>
   <script src="../ui/theme.js"></script>
+  <script src="../ui/interface-width.js"></script>
   <link rel="stylesheet" href="../styles/github-primer.css">
   <link rel="stylesheet" href="../styles/page-tabs.css">
+  <link rel="stylesheet" href="../styles/interface-width.css">
   <link rel="stylesheet" href="../styles/ai-profile.css">
   <link rel="stylesheet" href="analytics.css">
 </head>
@@ -49,6 +51,10 @@
         <header class="plot-head">
           <div><h2 id="plot-title">Tasks by resource</h2><p id="plot-summary" role="status"></p></div>
           <div class="axes">
+            <label class="axis-preset"><select id="axis-preset" aria-label="Axis preset">
+              <option value="">Custom axes</option><option value="tokens">Turns vs. tokens</option>
+              <option value="cost">Turns vs. estimated API cost</option><option value="human">Turns vs. human tracked time</option>
+            </select></label>
             <label><span>X</span><select id="axis-x" aria-label="X axis"></select></label>
             <label><span>Y</span><select id="axis-y" aria-label="Y axis"></select></label>
           </div>

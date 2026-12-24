@@ -103,10 +103,20 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
     await comparison.locator('.model-breakdown > summary').first().click();
     await expect(comparison.getByText('anthropic/example',{exact:true})).toBeVisible();
     await expect(comparison.locator('.model-strip')).toHaveCount(2);
+    await page.getByLabel('Model distribution by').selectOption('execution');
+    await expect(comparison.getByText('Share of measured execution time').first()).toBeVisible();
+    await expect(comparison.locator('.model-focus[data-model-metric=execution]').first()).toBeVisible();
+    await expect(comparison.locator('.model-breakdown[open]')).toHaveCount(1);
+    await page.getByLabel('Model distribution by').selectOption('tokens');
+    const widths=await comparison.locator('[data-metric=tokens] .resource-track > span').evaluateAll(
+      bars=>bars.map(bar=>Number.parseFloat(bar.style.width)));
+    expect(widths[0]).toBe(100);
+    expect(widths[1]).toBeCloseTo(300005/300010*100);
     await comparison.getByText('Differences',{exact:true}).click();
     await expect(comparison.locator('.delta-list')).toContainText('−');
     await comparison.getByText('Differences',{exact:true}).click();
-    await page.getByLabel('Y axis').selectOption('cost');
+    await page.getByLabel('Axis preset').selectOption('cost');
+    await expect(page.getByLabel('Y axis')).toHaveValue('cost');
     await expect(comparison.locator('[data-metric=cost]').first()).toContainText('Partial');
     await page.getByLabel('Y axis').selectOption('tokens');
     await page.getByLabel('Repository').selectOption('example/setup');
@@ -145,7 +155,7 @@ test('Task Explorer compares tasks, preserves all model resources, and refreshes
 
 test('real Git snapshot renders the Task Explorer and Activity resource details', async () => {
   test.skip(!process.env.CLOCKOLI_EXPLORER_REAL, 'Local private Git snapshot required');
-  test.setTimeout(90000);
+  test.setTimeout(150000);
   const input=JSON.parse(await readFile(process.env.CLOCKOLI_EXPLORER_REAL,'utf8'));
   const folder=process.env.ANALYTICS_SCREENSHOTS;
   if(folder) await mkdir(folder,{recursive:true});
@@ -158,30 +168,78 @@ test('real Git snapshot renders the Task Explorer and Activity resource details'
     await provide(page,input);
     const url=browser.base+'analytics/analytics.html#from=2026-11-24&to=2026-12-23';
     const shot=name=>folder?page.screenshot({path:join(folder,name+'.png'),fullPage:true}):Promise.resolve();
+    const worker=browser.context.serviceWorkers()[0];
+    const zoom=async factor=>{
+      await worker.evaluate(async ({factor,url})=>{
+        const [tab]=await chrome.tabs.query({url});
+        await chrome.tabs.setZoom(tab.id,factor);
+      },{factor,url:page.url().split('#')[0]});
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBeCloseTo(factor,2);
+    };
     async function layout(theme) {
       await expect(page.locator('html')).toHaveAttribute('data-clockoli-theme',theme);
-      const {chart,inspector,client,scroll}=await page.evaluate(()=>({
+      const measure=()=>page.evaluate(()=>{
+        const overflow=[];
+        const rect=el=>el.getBoundingClientRect();
+        const across=(a,b)=>a.left<b.right-.5&&a.right>b.left+.5&&a.top<b.bottom-.5&&a.bottom>b.top+.5;
+        const labels=[...document.querySelectorAll('.plot-label')].map(rect);
+        for (const field of document.querySelectorAll('.profile-field,.profile-identity,.model-metrics,.filters,.axes')) {
+          const box=rect(field);
+          if (field.getClientRects().length && field.scrollWidth>field.clientWidth+1) overflow.push(field.className);
+          for (const child of field.children) {
+            if (!child.getClientRects().length || getComputedStyle(child).position==='absolute') continue;
+            const r=rect(child);
+            if (r.right>box.right+.75||r.left<box.left-.75) overflow.push(child.className||child.tagName);
+          }
+          const dt=field.querySelector(':scope > dt'), dd=field.querySelector(':scope > dd');
+          if(dt&&dd&&across(rect(dt),rect(dd))) overflow.push('overlapping metric');
+        }
+        return {
         chart:document.querySelector('.explorer').getBoundingClientRect().toJSON(),
         inspector:document.querySelector('.inspector').getBoundingClientRect().toJSON(),
+        available:document.querySelector('.analytics').clientWidth,
         client:document.documentElement.clientWidth,
         scroll:document.documentElement.scrollWidth,
-      }));
+        overflow,labelOverlap:labels.some((a,i)=>labels.slice(i+1).some(b=>across(a,b))),
+      };});
+      await expect.poll(async()=>{
+        const {overflow,labelOverlap}=await measure();
+        return {overflow,labelOverlap};
+      }).toEqual({overflow:[],labelOverlap:false});
+      const {chart,inspector,client,scroll,available}=await measure();
       expect(scroll).toBe(client);
-      expect(chart.right).toBeLessThan(inspector.left);
-      expect(chart.width).toBeGreaterThan(inspector.width);
+      if(available>=1240) expect(chart.right).toBeLessThan(inspector.left);
+      else expect(chart.bottom).toBeLessThan(inspector.top);
     }
     await page.emulateMedia({colorScheme:'light'});
+    async function sweep(screenshotPrefix) {
+      for (const theme of ['light','dark']) {
+        const switchTheme=page.getByRole('button',{name:'Switch to '+theme+' theme'});
+        if(await switchTheme.count()) await switchTheme.click();
+        for (const width of [1024,1280,1440,1920]) {
+          await page.setViewportSize({width,height:1020});
+          for(const factor of [1,1.25]) {
+            await zoom(factor);
+            await layout(theme);
+            if(screenshotPrefix && factor===1 && [1024,1440].includes(width)) await shot(screenshotPrefix+'-'+theme+'-'+width);
+          }
+        }
+      }
+      await zoom(1);
+      await page.setViewportSize({width:1440,height:1020});
+      await page.getByRole('button',{name:'Switch to light theme'}).click();
+    }
     await page.goto(url);
     await expect(page.locator('#plot-summary')).toContainText('tasks plotted');
-    await layout('light');
-    await shot('task-explorer-light-1440');
-    for (const url of input.selection) {
+    await sweep('task-explorer');
+    for (const [index,url] of input.selection.entries()) {
       const point=page.locator('.plot-point[data-point='+JSON.stringify(url)+']');
       if (await point.count()) await point.click();
       else {
         await page.getByLabel('Select a task').selectOption(url);
         await page.getByRole('button',{name:'Add',exact:true}).click();
       }
+      if(index===0) await sweep();
     }
     await expect(page.locator('.task-profile')).toHaveCount(input.selection.length);
     await page.locator('h1').click();
@@ -191,15 +249,29 @@ test('real Git snapshot renders the Task Explorer and Activity resource details'
     await expect(page.locator('.task-profile .model-breakdown[open]')).toHaveCount(input.selection.length);
     await page.locator('h1').click();
     await shot('model-breakdown-light-1440');
-    for (const theme of ['light','dark']) {
-      if (theme==='dark') await page.getByRole('button',{name:'Switch to dark theme'}).click();
-      for (const width of [1280,1440,1920]) {
-        await page.setViewportSize({width,height:1020});
-        await layout(theme);
-        if (width!==1440 || theme==='dark') await shot('workspace-'+theme+'-'+width);
-      }
+    await page.getByLabel('Model distribution by').selectOption('execution');
+    await sweep('workspace');
+    await page.getByRole('button',{name:'Clear selection'}).click();
+    const all=await page.locator('#pick-task option').evaluateAll(options=>options.map(option=>option.value).filter(Boolean));
+    for (const task of all) {
+      await page.getByLabel('Select a task').selectOption(task);
+      await page.getByRole('button',{name:'Add',exact:true}).click();
     }
+    await expect(page.locator('.task-profile')).toHaveCount(all.length);
+    await sweep();
+    await page.setViewportSize({width:1024,height:1020});
+    await zoom(1.25);
+    const point=page.locator('.plot-point').first();
+    await point.hover();
+    const tip=await point.locator('+ .point-info').boundingBox();
+    const space=await page.evaluate(()=>({w:document.documentElement.clientWidth,h:document.documentElement.clientHeight}));
+    expect(tip.x).toBeGreaterThanOrEqual(0);
+    expect(tip.y).toBeGreaterThanOrEqual(0);
+    expect(tip.x+tip.width).toBeLessThanOrEqual(space.w);
+    expect(tip.y+tip.height).toBeLessThanOrEqual(space.h);
+    await zoom(1);
     await page.setViewportSize({width:1440,height:1020});
+    await page.getByRole('button',{name:'Switch to dark theme'}).click();
     await page.goto(browser.base+'times/times.html');
     await expect(page.locator('.work-entry').first()).toBeVisible();
     await page.locator('.work-entry').first().click();
@@ -209,9 +281,14 @@ test('real Git snapshot renders the Task Explorer and Activity resource details'
     await shot('activity-task-details-dark');
     await page.getByRole('button',{name:'Close details'}).click();
     await page.getByRole('button',{name:'Switch to light theme'}).click();
+    await page.setViewportSize({width:1024,height:1020});
     await page.locator('.work-entry').first().click();
     await dialog.locator('.model-breakdown > summary').click();
+    await dialog.getByLabel('Model distribution by').selectOption('cost');
+    await expect(dialog.getByText('Share of estimated API cost')).toBeVisible();
     await shot('activity-task-details-light');
+    await zoom(1.25);
+    expect(await dialog.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
     expect(errors).toEqual([]);
   } finally { await browser.close(); }
 });
