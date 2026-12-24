@@ -54,12 +54,12 @@ test('task details preserve exact models and keep mixed execution unallocated', 
   }
 });
 
-test('Activity restores AI badges when a running timer redraws calendar cards', async () => {
+test('Activity preserves timer badges and shows task-colored AI density with grouped inspection', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'clockoli-ai-running-'));
   let context;
   try {
     context = await chromium.launchPersistentContext(profile, {
-      channel: 'chromium', headless: true,
+      channel: 'chromium', headless: true, viewport: { width: 1440, height: 1000 },
       args: [`--disable-extensions-except=${root.pathname}`, `--load-extension=${root.pathname}`],
     });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
@@ -78,6 +78,7 @@ test('Activity restores AI badges when a running timer redraws calendar cards', 
       const api = globalThis.ClockoliTaskTimeline.createTimeline(host, {
         items: [
           { id: 'previous', url, title: 'Example', startedAt: day + 10 * hour, endedAt: day + 11 * hour },
+          { id: 'earlier', url: url + '2', title: 'Another task', startedAt: day + 11 * hour, endedAt: day + 12 * hour },
           { id: 'running', url, title: 'Example', startedAt: day + 12 * hour, isRunning: true },
         ],
         now, domainStart: day - hour, viewMode: 'calendar', weeklyCalendar: true, activityPage: true,
@@ -99,10 +100,15 @@ test('Activity restores AI badges when a running timer redraws calendar cards', 
       const start = day + 13 * hour, end = start + hour / 2;
       api.setTaskWork(calendarWork({
         source: 'git', from: day, to: day + 86400000, generated: now,
-        tasks: Array.from({length:8}, (_,i) => ({url:i===0 ? url : url+(i+1),title:'Concurrent '+i,human:[]})),
-        work: Array.from({length:8}, (_,i) => ({
-          kind:'operation',key:String(i),agent:i%2 ? 'hermes' : 'codex',tasks:[i],duration:String(end-start),end,interval:[start,end],
-        })),
+        tasks: [url, url + '2'].map((url, i) => ({ url, title:'Concurrent ' + i, human:[] })),
+        work: [4, 3, 2, 1, 0, 0, 0, 0].map((minutes, i) => {
+          const from = start - minutes * 60000;
+          return { kind:'operation', key:String(i), agent:i%2 ? 'hermes' : 'codex',
+            tasks:[i < 5 ? 0 : 1], duration:String(end-from), end, interval:[from,end] };
+        }).concat({
+          kind:'operation', key:'outside', agent:'hermes', tasks:[1], duration:'1200000',
+          end:day + 12*hour + 10*60000, interval:[day + 12*hour - 10*60000, day + 12*hour + 10*60000],
+        }),
       }));
       const viewport = api.__timeline.calendarViewport;
       if (viewport) viewport.scrollTop = 500;
@@ -112,20 +118,35 @@ test('Activity restores AI badges when a running timer redraws calendar cards', 
       before:['Human 1:00 · AI 0:30','Human 4:00 · AI 0:30'],
       after:['Human 1:00 · AI 0:30','Human 4:00 · AI 0:30'],
     });
-    const rail = page.locator('.work-rail').filter({has:page.locator('.work-overlap')});
-    const segment = rail.getByRole('button',{name:/8 simultaneous AI intervals/});
+    const rail = page.locator('.work-rail').filter({has:page.getByRole('button',{name:/8 execution intervals active/})});
+    const segment = rail.getByRole('button',{name:/8 execution intervals active/});
     const tooltip = rail.getByRole('tooltip');
-    await expect(rail.locator('.work-mark')).toHaveCount(1);
+    await expect(rail.locator('.work-mark')).toHaveCount(7);
     await expect(rail).toHaveCSS('width','6px');
-    await expect(page.locator('.work-day').filter({hasText:'AI 4:00'})).toHaveCount(1);
+    await expect(page.locator('.work-day').filter({hasText:'AI 4:30'})).toHaveCount(1);
+    const shades = await rail.locator('.work-mark').evaluateAll(marks => marks.slice(-5).map(mark => ({
+      fill: getComputedStyle(mark).backgroundColor, base: mark.style.getPropertyValue('--work-color'),
+      left: mark.offsetLeft, width: mark.offsetWidth,
+    })));
+    expect(new Set(shades.map(s => s.fill)).size).toBe(4);
+    expect(new Set(shades.map(s => s.base)).size).toBe(1);
+    expect(shades.every(s => s.left === 0 && s.width === 6)).toBe(true);
+    const card = page.locator('.calendar-task.running');
+    expect(shades[0].base).toBe(await card.evaluate(el => el.style.getPropertyValue('--clockoli-task-color')));
+    const spanning = await rail.locator('.work-mark').evaluateAll(marks =>
+      marks.slice(0, 2).map(mark => mark.style.getPropertyValue('--work-color')));
+    expect(spanning[0]).not.toBe(spanning[1]);
+    const prior = page.getByRole('button', {name:/Switch to (dark|light) theme/}).first();
+    await prior.click();
+    await expect(segment).toHaveCSS('background-color', shades[4].fill);
+    await prior.click();
     await segment.hover();
     await expect(tooltip).toBeVisible();
     await expect(tooltip).toContainText('13:00:00 – 13:30:00');
-    await expect(tooltip).toContainText('8 simultaneous AI intervals');
-    await expect(tooltip).toContainText('Concurrent 0');
-    await expect(tooltip).toContainText('Codex · 30m');
-    await expect(tooltip).toContainText('Hermes · 30m');
-    await expect(tooltip).toContainText('+2 more');
+    await expect(tooltip).toContainText('30m segment · 8 execution intervals active');
+    await expect(tooltip.locator('li')).toHaveCount(2);
+    await expect(tooltip.locator('li').first()).toContainText('5 execution intervals · Codex, Hermes');
+    await expect(tooltip.locator('li').last()).toContainText('3 execution intervals · Codex, Hermes');
     await page.mouse.move(8,8);
     await expect(tooltip).toBeHidden();
     await segment.focus();
@@ -135,8 +156,9 @@ test('Activity restores AI badges when a running timer redraws calendar cards', 
     await segment.press('Enter');
     const choices = page.getByRole('dialog',{name:'Overlapping AI intervals'}).locator('.work-open');
     await expect(choices).toHaveCount(8);
+    await expect(choices.first()).toContainText('34m full interval');
     await choices.last().click();
-    await expect(page.getByRole('dialog').getByRole('heading',{name:'Concurrent 7'})).toBeVisible();
+    await expect(page.getByRole('dialog').getByRole('heading',{name:'Concurrent 1'})).toBeVisible();
   } finally {
     await context?.close();
     await rm(profile, { recursive: true, force: true });

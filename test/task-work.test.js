@@ -210,3 +210,19 @@ test('AI calendar partitions overlaps on exact boundaries without closing gaps',
   assert.deepEqual(segments(Array.from({length:64},()=>[3,4])),
     [[3,4,Array.from({length:64},(_,i)=>i)]]);
 });
+
+test('AI density keeps its task color until an existing card or an earlier operation ends', async () => {
+  const { calendarRailSegments } = await import('../src/ui/task-work.js');
+  const blue = { key:'blue', start:0, end:12, color:'blue' };
+  const teal = { key:'teal', start:2, end:14, color:'teal' };
+  const shared = { key:'shared', start:3, end:5, color:'red' };
+  const marks = [teal, blue, shared, { ...shared }];
+  const cards = [{ start:4, end:5, color:'yellow' }, { start:5, end:10, color:'purple' }];
+  const segments = calendarRailSegments(marks, cards)
+    .map(({start,end,color,marks})=>[start,end,color,marks.length]);
+  assert.deepEqual(segments, [[0,2,'blue',1],[2,3,'blue',2],[3,4,'blue',3],
+    [4,5,'yellow',3],[5,10,'purple',2],[10,12,'blue',2],[12,14,'teal',1]]);
+  assert.deepEqual(calendarRailSegments([...marks].reverse(), cards), calendarRailSegments(marks, cards));
+  assert.deepEqual(calendarRailSegments([blue], [{start:2,end:4,color:'blue'}]),
+    [{start:0,end:12,color:'blue',marks:[blue]}]);
+});

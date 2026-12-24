@@ -331,23 +331,24 @@ const railStyle = `
       .work-day span:first-child::after { content:attr(data-short); font-size:10px; }
     }
     .work-rail { position:absolute; width:6px; pointer-events:none; z-index:9; overflow:hidden; }
-    .work-mark { position:absolute; left:0; width:6px; border-radius:1px; pointer-events:auto; }
-    .work-overlap {
-      background:color-mix(in srgb, var(--tt-muted) 80%, var(--tt-panel));
+    .work-mark {
+      position:absolute; left:0; width:6px; pointer-events:auto;
+      background:oklch(from var(--work-color) var(--work-lightness) c h);
     }
-    .work-overlap-tip {
+    .work-density-tip {
       position:fixed; inset:auto; margin:0; padding:10px 12px; max-width:min(320px, calc(100vw - 16px));
       box-sizing:border-box; border:1px solid var(--tt-border, #d0d7de); border-radius:8px;
       background:var(--tt-panel); color:var(--tt-text); box-shadow:0 4px 16px #0002;
       font:inherit; font-size:12px; line-height:1.4; pointer-events:none;
     }
-    .work-overlap-tip strong { display:block; }
-    .work-overlap-tip ul { margin:7px 0; padding:0; list-style:none; }
-    .work-overlap-tip li + li { margin-top:5px; }
-    .work-overlap-tip span { display:block; overflow-wrap:anywhere; }
-    .work-overlap-tip li span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-    .work-overlap-tip small { font-size:11px; color:var(--tt-muted); }
-    .work-point { position:absolute; width:6px; height:6px; padding:0; border:2px solid; border-radius:50%; box-sizing:border-box; cursor:pointer; pointer-events:auto; background:var(--tt-panel); }
+    .work-density-tip strong { display:block; }
+    .work-density-tip ul { margin:7px 0; padding:0; list-style:none; }
+    .work-density-tip li { display:grid; grid-template-columns:7px minmax(0, 1fr); gap:0 7px; align-items:baseline; }
+    .work-density-tip li + li { margin-top:5px; }
+    .work-density-tip li::before { content:""; background:var(--work-color); width:7px; height:7px; border-radius:50%; }
+    .work-density-tip li span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
+    .work-density-tip small { font-size:11px; color:var(--tt-muted); }
+    .work-density-tip li small { grid-column:2; }
     .work-concurrent button { display:block; margin:6px 0; text-align:left; }
     .work-mark:hover, .work-mark:focus-visible { outline:2px solid var(--tt-text); outline-offset:-1px; }
     .work-entry { position:absolute; right:7px; bottom:7px; border-radius:4px; background:var(--tt-panel); color:var(--tt-text); padding:2px 4px; }
@@ -379,34 +380,55 @@ const railStyle = `
 
 // Split only at native boundaries. Half-open intervals that touch at an
 // endpoint never count as simultaneous, and gaps remain empty.
-export function calendarRailSegments(marks) {
+export function calendarRailSegments(marks, cards = []) {
   const boundaries = new Map();
   const at = time => {
     if (!boundaries.has(time)) boundaries.set(time, { begin: [], end: [] });
     return boundaries.get(time);
   };
-  for (const mark of marks) {
-    if (mark.end <= mark.start) continue;
-    at(mark.start).begin.push(mark);
-    at(mark.end).end.push(mark);
-  }
+  const index = (items, active) => {
+    const seen = new Set();
+    for (const item of [...items].sort((a, b) => (a.nativeStart ?? a.start) - (b.nativeStart ?? b.start)
+      || String(a.key ?? a.color ?? '').localeCompare(String(b.key ?? b.color ?? '')))) {
+      if (item.end <= item.start || item.key != null && seen.has(item.key)) continue;
+      if (item.key != null) seen.add(item.key);
+      at(item.start).begin.push([active, item]);
+      at(item.end).end.push([active, item]);
+    }
+  };
   const active = new Set();
+  const human = new Set();
+  index(marks, active);
+  index(cards, human);
   const segments = [];
   let previous;
   for (const [time, changes] of [...boundaries].sort(([a], [b]) => a - b)) {
-    if (active.size) segments.push({ start: previous, end: time, marks: [...active] });
-    for (const mark of changes.end) active.delete(mark);
-    for (const mark of changes.begin) active.add(mark);
+    if (active.size) {
+      const current = [...active];
+      const color = (human.values().next().value ?? current[0]).color;
+      const last = segments.at(-1);
+      if (last?.end === previous && last.color === color
+        && last.marks.length === current.length && last.marks.every(mark => active.has(mark))) last.end = time;
+      else segments.push({ start: previous, end: time, marks: current, color });
+    }
+    for (const [set, item] of changes.end) set.delete(item);
+    for (const [set, item] of changes.begin) set.add(item);
     previous = time;
   }
   return segments;
 }
 
 const taskName = (data, task) => data.tasks[task].title || data.tasks[task].url;
+const segmentClock = at => clock(at) + (at % 1000 ? '.' + String(at % 1000).padStart(3, '0') : '');
+const segmentDuration = ms => [
+  ms >= 1000 ? duration(ms) : '', ms % 1000 ? ms % 1000 + ' ms' : '',
+].filter(Boolean).join(' ');
+const intervalCount = count => count + ' execution interval' + (count === 1 ? '' : 's');
+const densityLightness = [0.84, 0.73, 0.61, 0.49];
 
-function overlapTooltip(rail, data) {
-  const tip = node('div', 'work-overlap-tip');
-  tip.id = 'work-overlap-tip-' + rail.dataset.day;
+function railTooltip(rail, data, color) {
+  const tip = node('div', 'work-density-tip');
+  tip.id = 'work-density-tip-' + rail.dataset.day;
   tip.setAttribute('popover', 'manual');
   tip.setAttribute('role', 'tooltip');
   rail.append(tip);
@@ -423,17 +445,26 @@ function overlapTooltip(rail, data) {
       hide();
       current = button;
       const list = node('ul', '');
-      for (const mark of segment.marks.slice(0, 6)) {
+      const groups = new Map();
+      for (const { row } of segment.marks) {
+        for (const task of row.tasks) {
+          if (!groups.has(task)) groups.set(task, { count:0, agents:new Set() });
+          const group = groups.get(task);
+          group.count++;
+          if (row.agent) group.agents.add(agentName(row.agent));
+        }
+      }
+      for (const [task, { count, agents }] of groups) {
         const item = node('li', '');
-        const names = mark.row.tasks.map(task => taskName(data, task)).join(' · ');
-        item.append(node('span', '', names), node('small', '',
-          agentName(mark.row.agent) + ' · ' + duration(mark.end - mark.start)));
+        item.style.setProperty('--work-color', color(data.tasks[task]));
+        item.append(node('span', '', taskName(data, task)), node('small', '',
+          [intervalCount(count), [...agents].sort().join(', ')].filter(Boolean).join(' · ')));
         list.append(item);
       }
-      const more = segment.marks.length - list.children.length;
-      tip.replaceChildren(node('strong', '', clock(segment.start) + ' – ' + clock(segment.end)),
-        node('span', '', segment.marks.length + ' simultaneous AI intervals'), list,
-        node('small', '', more ? '+' + more + ' more · Click or press Enter for details' : 'Click or press Enter for details'));
+      tip.replaceChildren(node('strong', '', segmentClock(segment.start) + ' – ' + segmentClock(segment.end)),
+        node('span', '', segmentDuration(segment.end - segment.start) + ' segment · '
+          + intervalCount(segment.marks.length) + ' active'), list,
+        node('small', '', 'Click or press Enter for full intervals'));
       button.setAttribute('aria-describedby', tip.id);
       tip.showPopover();
       const rect = button.getBoundingClientRect();
@@ -462,9 +493,11 @@ function showConcurrent(data, marks) {
   dialog.append(action('work-close','×','Close details',()=>dialog.close()),title);
   dialog.setAttribute('aria-label',title.textContent);
   for (const mark of marks) {
+    const [start, end] = intervalOf(mark.row);
     for (const task of mark.row.tasks) {
-      const label=taskName(data, task)+' · '+agentName(mark.row.agent)+' · '+clock(mark.start)+' – '+clock(mark.end)+' · '+duration(mark.end-mark.start);
-      dialog.append(action('work-open',label,mark.label,()=>showTask(data,task,mark.row)));
+      const label = taskName(data, task) + ' · ' + agentName(mark.row.agent) + ' · '
+        + segmentClock(start) + ' – ' + segmentClock(end) + ' · ' + segmentDuration(end - start) + ' full interval';
+      dialog.append(action('work-open',label,label,()=>showTask(data,task,mark.row)));
     }
   }
   document.body.append(dialog);
@@ -474,6 +507,8 @@ function showConcurrent(data, marks) {
 
 export function calendarWork(data) {
   const visible = data ? inRange(data.work, data.from, periodEnd(data)) : [];
+  const original = new Map(data?.work.filter(row => row.key != null).map(row => [row.key, row]));
+  const latest = visible.reduce((end, row) => measured(row) ? Math.max(end, intervalOf(row)?.[1] ?? 0) : end, 0);
   const memo = new WeakMap();
   const rails = new WeakMap();
   function render(timeline, color, sourceItem) {
@@ -485,36 +520,50 @@ export function calendarWork(data) {
       timeline.shadow.append(style);
     }
     const valid = new Set();
+    const cards = [...canvas.querySelectorAll('.calendar-task[data-task-key]')];
     for (const header of canvas.querySelectorAll('.calendar-day-header[data-start]')) {
       const start = Number(header.dataset.start);
       const next = new Date(start);
       next.setDate(next.getDate() + 1);
       const end = next.getTime();
       const human = timeline._trackedDurationInRange(start, end);
-      const railKey = [start, header.style.left, header.style.width, metrics.height, metrics.headerHeight].join('|');
-      const key = [railKey, Math.floor(human / 1000), data?.generated].join('|');
+      const geometry = [start, header.style.left, header.style.width, metrics.height, metrics.headerHeight].join('|');
+      const cardSpans = cards.map(card => ({
+        start: Math.max(start, Number(card.dataset.segmentStart)),
+        end: Math.min(end, latest, Number(card.dataset.segmentEnd)),
+        color: card.style.getPropertyValue('--clockoli-task-color'),
+      })).filter(card => card.start < card.end && card.color);
+      const railKey = geometry + '|' + JSON.stringify(cardSpans);
+      const key = [geometry, Math.floor(human / 1000), data?.generated].join('|');
       let rail = canvas.querySelector('.work-rail[data-day="' + start + '"]');
       const old = header.querySelector('.work-day');
-      if (old && memo.get(header) === key && rail) { valid.add(rail); continue; }
-      old?.remove();
-      header.classList.remove('has-work');
-      if (!data || (!visible.length && !data.stale && !data.unavailable)) continue;
+      if (!data || (!visible.length && !data.stale && !data.unavailable)) {
+        old?.remove();
+        header.classList.remove('has-work');
+        continue;
+      }
+      const currentHeader = old && memo.get(header) === key && rail;
+      const currentRail = rail && rails.get(rail) === railKey;
+      if (currentHeader && currentRail) { valid.add(rail); continue; }
       const rows = inRange(visible, start, end);
-      const stats = summarize(rows);
-      const outside = start >= periodEnd(data) || end <= data.from;
-      const complete = data.health?.partial === false && data.health.publication === data.generated;
-      if (!rows.length && (complete || data.source === 'git' && !data.stale && !data.unavailable)
-          && start >= data.from && end <= periodEnd(data)) stats.duration = stats.elapsed = 0;
-      const coverage = outside ? 'Outside the measured period' : data.source === 'git'
-        ? data.stale || data.unavailable ? 'Git AI refresh unavailable' : 'Published to Git' : complete ? 'Through last export' : 'Partial coverage';
-      const summary = 'Human ' + duration(human) + ' · AI ' + duration(stats.duration) + ' · Elapsed ' + duration(stats.elapsed) + ' · ' + coverage + (data.generated ? ' · Updated ' + date(data.generated) + ' ' + clock(data.generated) : '');
-      const daily = action('work-day', '', summary, () => showDetails(data, { day: start, rows, human }));
-      daily.append(node('span', '', 'Human ' + duration(human, true)), node('span', '', 'AI ' + duration(stats.duration, true)));
-      daily.firstChild.dataset.short = 'H ' + duration(human, true);
-      header.classList.add('has-work');
-      header.append(daily);
-      memo.set(header, key);
-      if (rail && rails.get(rail) === railKey) { valid.add(rail); continue; }
+      if (!currentHeader) {
+        old?.remove();
+        const stats = summarize(rows);
+        const outside = start >= periodEnd(data) || end <= data.from;
+        const complete = data.health?.partial === false && data.health.publication === data.generated;
+        if (!rows.length && (complete || data.source === 'git' && !data.stale && !data.unavailable)
+            && start >= data.from && end <= periodEnd(data)) stats.duration = stats.elapsed = 0;
+        const coverage = outside ? 'Outside the measured period' : data.source === 'git'
+          ? data.stale || data.unavailable ? 'Git AI refresh unavailable' : 'Published to Git' : complete ? 'Through last export' : 'Partial coverage';
+        const summary = 'Human ' + duration(human) + ' · AI ' + duration(stats.duration) + ' · Elapsed ' + duration(stats.elapsed) + ' · ' + coverage + (data.generated ? ' · Updated ' + date(data.generated) + ' ' + clock(data.generated) : '');
+        const daily = action('work-day', '', summary, () => showDetails(data, { day: start, rows, human }));
+        daily.append(node('span', '', 'Human ' + duration(human, true)), node('span', '', 'AI ' + duration(stats.duration, true)));
+        daily.firstChild.dataset.short = 'H ' + duration(human, true);
+        header.classList.add('has-work');
+        header.append(daily);
+        memo.set(header, key);
+      }
+      if (currentRail) { valid.add(rail); continue; }
       rail?.remove();
       rail = node('div', 'work-rail');
       rails.set(rail, railKey);
@@ -528,42 +577,29 @@ export function calendarWork(data) {
         return metrics.verticalMap.toY(at === end ? 1440 : d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60 + d.getMilliseconds() / 60000);
       };
       for (const row of rows) {
-        if ((row.kind && !measured(row) && !row.point) || row.basis === 'hermes-session') continue;
+        if (!measured(row) || row.basis === 'hermes-session') continue;
         const interval = intervalOf(row);
-        if (!interval && row.duration === null) {
-          const task = data.tasks[row.tasks[0]];
-          const label = (task.title || task.url) + ' · ' + clock(row.end) + ' · Duration unknown';
-          const point = action('work-point', '', label, () => showTask(data, row.tasks[0], row));
-          point.style.borderColor = color(task);
-          point.style.top = Math.max(0, y(row.end) - 3) + 'px';
-          rail.append(point);
-          continue;
-        }
         if (!interval || interval[0] === interval[1]) continue;
         const [a, b] = interval;
-        const title = row.tasks.map(i => data.tasks[i].title || data.tasks[i].url).join(' · ');
-        const label = title + ' · ' + agentName(row.agent) + ' · ' + clock(a) + ' – ' + clock(b) + ' · ' + duration(b - a) + ' · ' + timingSource(row);
-        marks.push({ start:a, end:b, row, label });
+        const full = original.get(row.key) ?? row;
+        const task = row.tasks.map(i => data.tasks[i]).sort((a, b) => a.url.localeCompare(b.url))[0];
+        marks.push({ start:a, end:b, nativeStart:intervalOf(full)[0], key:row.key, row:full, color:color(task) });
       }
-      const segments = calendarRailSegments(marks);
-      const inspectOverlap = segments.some(segment => segment.marks.length > 1) ? overlapTooltip(rail, data) : null;
+      const segments = calendarRailSegments(marks, cardSpans);
+      const inspect = segments.length ? railTooltip(rail, data, color) : null;
       for (const segment of segments) {
         const { marks: active, start: lo, end: hi } = segment;
         const [first] = active;
-        const concurrent = active.length > 1;
-        const label = concurrent ? active.length + ' simultaneous AI intervals · ' + clock(lo) + ' – ' + clock(hi) : first.label;
-        const button = action(concurrent ? 'work-mark work-overlap' : 'work-mark', '', label, () => {
-          if (concurrent || first.row.tasks.length > 1) showConcurrent(data, active);
+        const label = intervalCount(active.length) + ' active · ' + segmentClock(lo) + ' – ' + segmentClock(hi)
+          + ' · ' + [...new Set(active.flatMap(mark => mark.row.tasks))].map(task => taskName(data, task)).join(', ');
+        const button = action('work-mark', '', label, () => {
+          if (active.length > 1 || first.row.tasks.length > 1) showConcurrent(data, active);
           else showTask(data, first.row.tasks[0], first.row);
         });
-        if (concurrent) {
-          button.removeAttribute('title');
-          inspectOverlap(button, segment);
-        } else {
-          const colors = first.row.tasks.map(i => color(data.tasks[i]));
-          button.style.background = colors.length === 1 ? colors[0]
-            : 'linear-gradient(to right,' + colors.map((c, i) => c + ' ' + (100 * i / colors.length) + '% ' + (100 * (i + 1) / colors.length) + '%').join(',') + ')';
-        }
+        button.removeAttribute('title');
+        button.style.setProperty('--work-color', segment.color);
+        button.style.setProperty('--work-lightness', densityLightness[Math.min(active.length, 4) - 1]);
+        inspect(button, segment);
         button.style.top = y(lo) + 'px';
         button.style.height = (y(hi) - y(lo)) + 'px';
         rail.append(button);
@@ -572,7 +608,7 @@ export function calendarWork(data) {
       valid.add(rail);
     }
     for (const rail of canvas.querySelectorAll('.work-rail')) if (!valid.has(rail)) rail.remove();
-    for (const card of canvas.querySelectorAll('.calendar-task[data-task-key]')) {
+    for (const card of cards) {
       const item = sourceItem(card.dataset.taskKey);
       const task = data?.tasks.findIndex(t => t.url === item?.url
         && (!item?.destinationId || !t.destinationId || t.destinationId === item.destinationId));
