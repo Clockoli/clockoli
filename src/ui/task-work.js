@@ -330,10 +330,24 @@ const railStyle = `
       .work-day span:first-child { font-size:0; }
       .work-day span:first-child::after { content:attr(data-short); font-size:10px; }
     }
-    .work-rail { position:absolute; pointer-events:none; z-index:5; overflow:hidden; }
-    .work-mark { position:absolute; left:0; width:6px; min-height:1px; border-radius:2px; box-shadow:0 0 0 1px var(--tt-panel); pointer-events:auto; }
+    .work-rail { position:absolute; width:6px; pointer-events:none; z-index:9; overflow:hidden; }
+    .work-mark { position:absolute; left:0; width:6px; border-radius:1px; pointer-events:auto; }
+    .work-overlap {
+      background:repeating-linear-gradient(140deg, var(--tt-muted) 0 2px, var(--tt-panel) 2px 4px);
+    }
+    .work-overlap-tip {
+      position:fixed; inset:auto; margin:0; padding:10px 12px; max-width:min(320px, calc(100vw - 16px));
+      box-sizing:border-box; border:1px solid var(--tt-border, #d0d7de); border-radius:8px;
+      background:var(--tt-panel); color:var(--tt-text); box-shadow:0 4px 16px #0002;
+      font:inherit; font-size:12px; line-height:1.4; pointer-events:none;
+    }
+    .work-overlap-tip strong { display:block; }
+    .work-overlap-tip ul { margin:7px 0; padding:0; list-style:none; }
+    .work-overlap-tip li + li { margin-top:5px; }
+    .work-overlap-tip span { display:block; overflow-wrap:anywhere; }
+    .work-overlap-tip li span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+    .work-overlap-tip small { font-size:11px; color:var(--tt-muted); }
     .work-point { position:absolute; width:6px; height:6px; padding:0; border:2px solid; border-radius:50%; box-sizing:border-box; cursor:pointer; pointer-events:auto; background:var(--tt-panel); }
-    .work-overflow { background:var(--tt-text); color:var(--tt-panel); }
     .work-concurrent button { display:block; margin:6px 0; text-align:left; }
     .work-mark:hover, .work-mark:focus-visible { outline:2px solid var(--tt-text); outline-offset:-1px; }
     .work-entry { position:absolute; right:7px; bottom:7px; border-radius:4px; background:var(--tt-panel); color:var(--tt-text); padding:2px 4px; }
@@ -363,27 +377,82 @@ const railStyle = `
     .work-open { color:var(--fgColor-accent, #0969da); white-space:normal; text-align:left; }
 `;
 
-// Leave three individual lanes available. Any additional intervals are
-// grouped only while their union is continuous and each remains inspectable.
-export function calendarRailLayout(marks) {
-  const ends = [];
-  const overflow = [];
-  const lanes = [];
-  for (const mark of [...marks].sort((a,b)=>a.start-b.start || b.end-a.end)) {
-    let lane = ends.findIndex(end=>end<=mark.start);
-    if (lane < 0) lane = ends.length;
-    if (lane < 3) {
-      ends[lane] = mark.end;
-      lanes.push({ ...mark, lane });
-      continue;
-    }
-    const previous = overflow.at(-1);
-    if (previous && mark.start < previous.end) {
-      previous.end = Math.max(previous.end, mark.end);
-      previous.marks.push(mark);
-    } else overflow.push({ start:mark.start, end:mark.end, lane:3, marks:[mark] });
+// Split only at native boundaries. Half-open intervals that touch at an
+// endpoint never count as simultaneous, and gaps remain empty.
+export function calendarRailSegments(marks) {
+  const boundaries = new Map();
+  const at = time => {
+    if (!boundaries.has(time)) boundaries.set(time, { begin: [], end: [] });
+    return boundaries.get(time);
+  };
+  for (const mark of marks) {
+    if (mark.end <= mark.start) continue;
+    at(mark.start).begin.push(mark);
+    at(mark.end).end.push(mark);
   }
-  return { lanes, overflow, width:6*(overflow.length ? 4 : Math.max(1,ends.length)) };
+  const active = new Set();
+  const segments = [];
+  let previous;
+  for (const [time, changes] of [...boundaries].sort(([a], [b]) => a - b)) {
+    if (active.size) segments.push({ start: previous, end: time, marks: [...active] });
+    for (const mark of changes.end) active.delete(mark);
+    for (const mark of changes.begin) active.add(mark);
+    previous = time;
+  }
+  return segments;
+}
+
+const taskName = (data, task) => data.tasks[task].title || data.tasks[task].url;
+
+function overlapTooltip(rail, data) {
+  const tip = node('div', 'work-overlap-tip');
+  tip.id = 'work-overlap-tip-' + rail.dataset.day;
+  tip.setAttribute('popover', 'manual');
+  tip.setAttribute('role', 'tooltip');
+  rail.append(tip);
+  let current = null;
+  const hide = () => {
+    if (!current) return;
+    current.removeAttribute('aria-describedby');
+    tip.hidePopover();
+    current = null;
+  };
+  return (button, segment) => {
+    const show = () => {
+      if (current === button) return;
+      hide();
+      current = button;
+      const list = node('ul', '');
+      for (const mark of segment.marks.slice(0, 6)) {
+        const item = node('li', '');
+        const names = mark.row.tasks.map(task => taskName(data, task)).join(' · ');
+        item.append(node('span', '', names), node('small', '',
+          agentName(mark.row.agent) + ' · ' + duration(mark.end - mark.start)));
+        list.append(item);
+      }
+      const more = segment.marks.length - list.children.length;
+      tip.replaceChildren(node('strong', '', clock(segment.start) + ' – ' + clock(segment.end)),
+        node('span', '', segment.marks.length + ' simultaneous AI intervals'), list,
+        node('small', '', more ? '+' + more + ' more · Click or press Enter for details' : 'Click or press Enter for details'));
+      button.setAttribute('aria-describedby', tip.id);
+      tip.showPopover();
+      const rect = button.getBoundingClientRect();
+      const { width, height } = tip.getBoundingClientRect();
+      const x = rect.right + 10 + width <= innerWidth - 8 ? rect.right + 10 : rect.left - width - 10;
+      tip.style.left = Math.max(8, x) + 'px';
+      tip.style.top = Math.max(8, Math.min(rect.top, innerHeight - height - 8)) + 'px';
+    };
+    button.addEventListener('pointerenter', show);
+    button.addEventListener('pointerleave', () => {
+      if (current === button && button.getRootNode().activeElement !== button) hide();
+    });
+    button.addEventListener('focus', show);
+    button.addEventListener('blur', () => { if (current === button) hide(); });
+    button.addEventListener('click', hide);
+    button.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && current === button) { hide(); event.stopPropagation(); }
+    });
+  };
 }
 
 function showConcurrent(data, marks) {
@@ -394,7 +463,7 @@ function showConcurrent(data, marks) {
   dialog.setAttribute('aria-label',title.textContent);
   for (const mark of marks) {
     for (const task of mark.row.tasks) {
-      const label=(data.tasks[task].title || data.tasks[task].url)+' · '+clock(mark.start)+' – '+clock(mark.end);
+      const label=taskName(data, task)+' · '+agentName(mark.row.agent)+' · '+clock(mark.start)+' – '+clock(mark.end)+' · '+duration(mark.end-mark.start);
       dialog.append(action('work-open',label,mark.label,()=>showTask(data,task,mark.row)));
     }
   }
@@ -406,6 +475,7 @@ function showConcurrent(data, marks) {
 export function calendarWork(data) {
   const visible = data ? inRange(data.work, data.from, periodEnd(data)) : [];
   const memo = new WeakMap();
+  const rails = new WeakMap();
   function render(timeline, color, sourceItem) {
     const canvas = timeline.calendarCanvas, metrics = timeline._calendarMetrics;
     if (!canvas || !metrics || timeline.getViewMode() !== 'calendar') return;
@@ -421,12 +491,12 @@ export function calendarWork(data) {
       next.setDate(next.getDate() + 1);
       const end = next.getTime();
       const human = timeline._trackedDurationInRange(start, end);
-      const key = [start, header.style.left, header.style.width, metrics.height, Math.floor(human / 1000), data?.generated].join('|');
+      const railKey = [start, header.style.left, header.style.width, metrics.height, metrics.headerHeight].join('|');
+      const key = [railKey, Math.floor(human / 1000), data?.generated].join('|');
       let rail = canvas.querySelector('.work-rail[data-day="' + start + '"]');
       const old = header.querySelector('.work-day');
       if (old && memo.get(header) === key && rail) { valid.add(rail); continue; }
       old?.remove();
-      rail?.remove();
       header.classList.remove('has-work');
       if (!data || (!visible.length && !data.stale && !data.unavailable)) continue;
       const rows = inRange(visible, start, end);
@@ -444,7 +514,11 @@ export function calendarWork(data) {
       header.classList.add('has-work');
       header.append(daily);
       memo.set(header, key);
+      if (rail && rails.get(rail) === railKey) { valid.add(rail); continue; }
+      rail?.remove();
       rail = node('div', 'work-rail');
+      rails.set(rail, railKey);
+      rail.style.left = 'calc(' + header.style.left + ' + ' + header.style.width + ' - 7px)';
       rail.dataset.day = String(start);
       const marks = [];
       rail.style.top = metrics.headerHeight + 'px';
@@ -471,22 +545,28 @@ export function calendarWork(data) {
         const label = title + ' · ' + agentName(row.agent) + ' · ' + clock(a) + ' – ' + clock(b) + ' · ' + duration(b - a) + ' · ' + timingSource(row);
         marks.push({ start:a, end:b, row, label });
       }
-      const layout=calendarRailLayout(marks);
-      rail.style.width=layout.width+'px';
-      rail.style.left='calc('+header.style.left+' + '+header.style.width+' - '+(layout.width+1)+'px)';
-      for (const item of [...layout.lanes,...layout.overflow]) {
-        const band=item.marks?.length===1 ? { ...item.marks[0], lane:item.lane } : item;
-        const mark=band.marks
-          ? action('work-mark work-overflow','',band.marks.length+' additional AI intervals',()=>showConcurrent(data,band.marks))
-          : action('work-mark','',band.label,()=>band.row.tasks.length>1 ? showConcurrent(data,[band]) : showTask(data,band.row.tasks[0],band.row));
-        if (band.row) {
-          const colors=band.row.tasks.map(i=>color(data.tasks[i]));
-          mark.style.background=colors.length===1 ? colors[0] : 'linear-gradient(to right,'+colors.map((c,i)=>c+' '+(100*i/colors.length)+'% '+(100*(i+1)/colors.length)+'%').join(',')+')';
+      const segments = calendarRailSegments(marks);
+      const inspectOverlap = segments.some(segment => segment.marks.length > 1) ? overlapTooltip(rail, data) : null;
+      for (const segment of segments) {
+        const { marks: active, start: lo, end: hi } = segment;
+        const [first] = active;
+        const concurrent = active.length > 1;
+        const label = concurrent ? active.length + ' simultaneous AI intervals · ' + clock(lo) + ' – ' + clock(hi) : first.label;
+        const button = action(concurrent ? 'work-mark work-overlap' : 'work-mark', '', label, () => {
+          if (concurrent || first.row.tasks.length > 1) showConcurrent(data, active);
+          else showTask(data, first.row.tasks[0], first.row);
+        });
+        if (concurrent) {
+          button.removeAttribute('title');
+          inspectOverlap(button, segment);
+        } else {
+          const colors = first.row.tasks.map(i => color(data.tasks[i]));
+          button.style.background = colors.length === 1 ? colors[0]
+            : 'linear-gradient(to right,' + colors.map((c, i) => c + ' ' + (100 * i / colors.length) + '% ' + (100 * (i + 1) / colors.length) + '%').join(',') + ')';
         }
-        mark.style.left=(layout.width-6*(band.lane+1))+'px';
-        mark.style.top=y(band.start)+'px';
-        mark.style.height=Math.max(1,y(band.end)-y(band.start))+'px';
-        rail.append(mark);
+        button.style.top = y(lo) + 'px';
+        button.style.height = (y(hi) - y(lo)) + 'px';
+        rail.append(button);
       }
       canvas.append(rail);
       valid.add(rail);

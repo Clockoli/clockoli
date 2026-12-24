@@ -198,16 +198,15 @@ test('visible, restored and foreground pages refresh without an old response win
   assert.deepEqual(seen, [2, 3, undefined]);
 });
 
-test('AI calendar lanes preserve interval boundaries and expose concurrent overflow', async () => {
-  const { calendarRailLayout } = await import('../src/ui/task-work.js');
-  const marks = [ [1,10], [1,10], [1,10], [1,3], [2,8], [8,9], [10,11] ]
-    .map(([start,end],id)=>({start,end,id}));
-  const result = calendarRailLayout(marks);
-  assert.equal(result.width,24);
-  assert.deepEqual(result.lanes.map(({id,lane,start,end})=>[id,lane,start,end]),[
-    [0,0,1,10],[1,1,1,10],[2,2,1,10],[6,0,10,11],
-  ]);
-  assert.deepEqual(result.overflow.map(({start,end,marks})=>[start,end,marks.map(m=>m.id)]),[
-    [1,8,[3,4]],[8,9,[5]],
-  ]);
+test('AI calendar partitions overlaps on exact boundaries without closing gaps', async () => {
+  const { calendarRailSegments } = await import('../src/ui/task-work.js');
+  const segments = input => calendarRailSegments(input.map(([start,end],id)=>({start,end,id})))
+    .map(({start,end,marks})=>[start,end,marks.map(mark=>mark.id)]);
+  assert.deepEqual(segments([]), []);
+  assert.deepEqual(segments([[1,9],[10,11]]), [[1,9,[0]],[10,11,[1]]]);
+  assert.deepEqual(segments([[1,8],[3,10],[8,13]]),
+    [[1,3,[0]],[3,8,[0,1]],[8,10,[1,2]],[10,13,[2]]]);
+  assert.deepEqual(segments([[1,10],[1,10],[10,10]]), [[1,10,[0,1]]]);
+  assert.deepEqual(segments(Array.from({length:64},()=>[3,4])),
+    [[3,4,Array.from({length:64},(_,i)=>i)]]);
 });
