@@ -296,7 +296,7 @@ export function modelBreakdown(profile, {metric='tokens', colors=modelPalette([p
   details.append(list);
   showDistribution(metric);
   selector?.addEventListener('change',()=>showDistribution(selector.value));
-  if (profile.unknownTurns) details.append(node('p','profile-note',profile.unknownTurns+' human turns without an exclusive measured model.'));
+  if (profile.unknownTurns) details.append(node('p','profile-note',profile.unknownTurns+' human turns without a single confirmed model.'));
   const coverage=node('details','model-coverage');
   coverage.append(node('summary','','Model measurement details'),node('p','profile-note',pricingNote(profile.cost)));
   if (profile.cost.approximate || profile.cost.state==='partial') {

@@ -17,6 +17,7 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
   const keys = new Set();
   rows = rows.filter(row => !row.key || !keys.has(row.key) && keys.add(row.key));
   const requests = new Set(), timed = new Set(), used = new Set(), turnModels = new Map(), grouped = new Map();
+  const directModelEvidence = new Set();
   const hermesWorkers = new Set(), hermesParents = new Set();
   const observed = rows.filter(row => row.kind === 'request');
   for (const row of observed) if (verifiedAgents.has(row.agent)) requests.add(row.request);
@@ -35,6 +36,7 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
       missingUsage ||= row.tokens == null;
       continue;
     }
+    if (members.length === 1 && !name.startsWith(':')) directModelEvidence.add(members[0]);
     for (const id of members) {
       if (!turnModels.has(id)) turnModels.set(id, new Set());
       turnModels.get(id).add(name);
@@ -64,10 +66,14 @@ export function resourceProfile(rows, human, catalog, incompleteSource = false) 
   const ratio = (value, incompatible) =>
     turns > 0 && !unknownTurnsInScope && !incompatible && value != null ? Number(value) / turns : null;
   const attributed = new Map();
-  for (const [id, names] of turnModels) {
-    if (!requests.has(id) || names.size !== 1 || !timed.has(id) || !used.has(id) || partialExecution) continue;
+  // Model identity can be known even when the execution or usage is only partial.
+  // Session totals and shared measurements alone do not identify a turn's model.
+  const modelEvidenceOutsideScope = new Set(observed.filter(row => row.outsideMeasurements).map(row => row.request));
+  for (const id of requests) {
+    if (!directModelEvidence.has(id) || modelEvidenceOutsideScope.has(id)) continue;
+    const names = turnModels.get(id);
+    if (names.size !== 1) continue;
     const [name] = names;
-    if (name.startsWith(':')) continue;
     attributed.set(name, (attributed.get(name) ?? 0) + 1);
   }
   const unknownTurns = requests.size - [...attributed.values()].reduce((a,b)=>a+b,0);
