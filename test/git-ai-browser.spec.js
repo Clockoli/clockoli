@@ -154,9 +154,16 @@ test('Activity preserves timer badges and shows task-colored AI density with gro
     await segment.press('Escape');
     await expect(tooltip).toBeHidden();
     await segment.press('Enter');
-    const choices = page.getByRole('dialog',{name:'Overlapping AI intervals'}).locator('.work-open');
+    const intervals = page.getByRole('dialog',{name:'Overlapping AI intervals'});
+    await expect(intervals.getByRole('heading',{name:'Concurrent 0',exact:true})).toHaveCount(1);
+    await expect(intervals.getByRole('heading',{name:'Concurrent 1',exact:true})).toHaveCount(1);
+    await expect(intervals.locator('.work-interval-group').first().getByRole('button')).toHaveCount(5);
+    await expect(intervals.locator('.work-interval-group').last().getByRole('button')).toHaveCount(3);
+    const choices = intervals.locator('.work-open');
     await expect(choices).toHaveCount(8);
-    await expect(choices.first()).toContainText('34m full interval');
+    await expect(choices.first()).toHaveAccessibleName(/34m full interval/);
+    await expect(choices.first()).toContainText('12:56:00 – 13:30:00');
+    await expect(choices.first()).not.toContainText('Concurrent 0');
     await choices.last().click();
     await expect(page.getByRole('dialog').getByRole('heading',{name:'Concurrent 1'})).toBeVisible();
   } finally {

@@ -349,7 +349,6 @@ const railStyle = `
     .work-density-tip li span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
     .work-density-tip small { font-size:11px; color:var(--tt-muted); }
     .work-density-tip li small { grid-column:2; }
-    .work-concurrent button { display:block; margin:6px 0; text-align:left; }
     .work-mark:hover, .work-mark:focus-visible { outline:2px solid var(--tt-text); outline-offset:-1px; }
     .work-entry { position:absolute; right:7px; bottom:7px; border-radius:4px; background:var(--tt-panel); color:var(--tt-text); padding:2px 4px; }
     .work-entry:hover { text-decoration:underline; }
@@ -426,6 +425,17 @@ const segmentDuration = ms => [
 const intervalCount = count => count + ' execution interval' + (count === 1 ? '' : 's');
 const densityLightness = [0.84, 0.73, 0.61, 0.49];
 
+function intervalsByTask(marks) {
+  const groups = new Map();
+  for (const { row } of marks) {
+    for (const task of row.tasks) {
+      if (!groups.has(task)) groups.set(task, []);
+      groups.get(task).push(row);
+    }
+  }
+  return groups;
+}
+
 function railTooltip(rail, data, color) {
   const tip = node('div', 'work-density-tip');
   tip.id = 'work-density-tip-' + rail.dataset.day;
@@ -445,20 +455,12 @@ function railTooltip(rail, data, color) {
       hide();
       current = button;
       const list = node('ul', '');
-      const groups = new Map();
-      for (const { row } of segment.marks) {
-        for (const task of row.tasks) {
-          if (!groups.has(task)) groups.set(task, { count:0, agents:new Set() });
-          const group = groups.get(task);
-          group.count++;
-          if (row.agent) group.agents.add(agentName(row.agent));
-        }
-      }
-      for (const [task, { count, agents }] of groups) {
+      for (const [task, rows] of intervalsByTask(segment.marks)) {
+        const agents = new Set(rows.map(row => row.agent).filter(Boolean).map(agentName));
         const item = node('li', '');
         item.style.setProperty('--work-color', color(data.tasks[task]));
         item.append(node('span', '', taskName(data, task)), node('small', '',
-          [intervalCount(count), [...agents].sort().join(', ')].filter(Boolean).join(' · ')));
+          [intervalCount(rows.length), [...agents].sort().join(', ')].filter(Boolean).join(' · ')));
         list.append(item);
       }
       tip.replaceChildren(node('strong', '', segmentClock(segment.start) + ' – ' + segmentClock(segment.end)),
@@ -486,19 +488,31 @@ function railTooltip(rail, data, color) {
   };
 }
 
-function showConcurrent(data, marks) {
+function showConcurrent(data, segment, color) {
   document.querySelector('dialog.task-work')?.close();
-  const dialog = node('dialog','task-work work-concurrent');
-  const title=node('h2','','Overlapping AI intervals');
-  dialog.append(action('work-close','×','Close details',()=>dialog.close()),title);
-  dialog.setAttribute('aria-label',title.textContent);
-  for (const mark of marks) {
-    const [start, end] = intervalOf(mark.row);
-    for (const task of mark.row.tasks) {
-      const label = taskName(data, task) + ' · ' + agentName(mark.row.agent) + ' · '
-        + segmentClock(start) + ' – ' + segmentClock(end) + ' · ' + segmentDuration(end - start) + ' full interval';
-      dialog.append(action('work-open',label,label,()=>showTask(data,task,mark.row)));
+  const dialog = node('dialog', 'task-work work-concurrent');
+  const title = node('h2', '', segment.marks.length > 1 ? 'Overlapping AI intervals' : 'AI interval');
+  title.id = 'work-interval-title';
+  dialog.setAttribute('aria-labelledby', title.id);
+  dialog.append(action('work-close', '×', 'Close details', () => dialog.close()), title,
+    node('p', 'work-interval-summary', 'Selected segment · ' + clock(segment.start) + ' – ' + clock(segment.end)));
+  for (const [task, rows] of intervalsByTask(segment.marks)) {
+    const group = node('section', 'work-interval-group');
+    group.style.setProperty('--work-color', color(data.tasks[task]));
+    group.append(node('h3', '', taskName(data, task)));
+    for (const row of rows) {
+      const [start, end] = intervalOf(row);
+      const agent = agentName(row.agent) || 'Unknown agent';
+      const preciseRange = segmentClock(start) + ' – ' + segmentClock(end);
+      const label = taskName(data, task) + ' · ' + agent + ' · ' + preciseRange
+        + ' · ' + segmentDuration(end - start) + ' full interval';
+      const button = action('work-open work-interval', '', label, () => showTask(data, task, row));
+      button.append(node('strong', '', agent),
+        node('span', '', end - start < 1000 ? preciseRange : clock(start) + ' – ' + clock(end)),
+        node('span', 'work-interval-duration', end - start < 1000 ? segmentDuration(end - start) : duration(end - start)));
+      group.append(button);
     }
+    dialog.append(group);
   }
   document.body.append(dialog);
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
@@ -593,7 +607,7 @@ export function calendarWork(data) {
         const label = intervalCount(active.length) + ' active · ' + segmentClock(lo) + ' – ' + segmentClock(hi)
           + ' · ' + [...new Set(active.flatMap(mark => mark.row.tasks))].map(task => taskName(data, task)).join(', ');
         const button = action('work-mark', '', label, () => {
-          if (active.length > 1 || first.row.tasks.length > 1) showConcurrent(data, active);
+          if (active.length > 1 || first.row.tasks.length > 1) showConcurrent(data, segment, color);
           else showTask(data, first.row.tasks[0], first.row);
         });
         button.removeAttribute('title');
