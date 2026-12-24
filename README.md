@@ -256,3 +256,28 @@ An unpacked extension does not update automatically. After pulling changes, sele
 - Report bugs and request features in [GitHub Issues](https://github.com/clockoli/clockoli/issues).
 - Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 - For anything else, email [contact@clockoli.com](mailto:contact@clockoli.com).
+
+### AI Analytics
+
+Open **AI Analytics** after connecting your Clockoli time repository. The
+extension reads confirmed AI work from the authorized personal branches in
+that repository. It can open historical results and pick up new Git commits
+while the CLI or the computer running it is offline. The Git view requires
+no local folder permission.
+
+Task Explorer plots a point for each GitHub task and lets you compare selected
+tasks over the same period. Choose axes such as human turns, native tokens or
+estimated API cost. The model filter keeps the complete resources for matching
+tasks. Activity keeps per-entry AI overlap, the daily AI totals and execution
+strips. Its task details summarize the selected period and offer an expandable
+model breakdown. API-equivalent estimates use the public OpenRouter catalog
+after granting the existing optional browser permission.
+
+AI Record v1 stores confirmed task relationships and measured resources.
+Unavailable measurements appear as unknown. Parallel execution can exceed
+elapsed time. Shared measurements count once in the appropriate totals.
+Git does not receive raw prompts, agent responses, native logs or inference
+receipts. Human tracking and billing use their existing records.
+
+See [Git AI analytics](docs/engineering/git-ai.md) for cache, refresh and
+recovery details.

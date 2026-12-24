@@ -115,6 +115,20 @@ If you edit files manually:
 
 Malformed records or inconsistent task indexes are rejected rather than silently skipped. Use [Data format v1](data-format-v1.md) and Git history for recovery. For an independent backup, you can use `git clone --mirror`.
 
+## Local Clockoli CLI bridge
+
+Clockoli CLI creates a `bridge` folder under `os.UserConfigDir()/clockoli/bridge`. In Settings → Clockoli CLI bridge, select that folder once to opt in. The browser asks for read/write access; if access later expires, use **Restore access** rather than selecting a different folder. **Disconnect** removes the saved connection but does not delete files in the selected folder.
+
+The directory handle is saved in extension-origin IndexedDB, not in exported settings or runtime messages. Settings displays only connection and permission status, not the selected path or record contents. The background worker checks for a strict `request.json` nonce on its periodic alarm and reads one pinned GitHub tree without changing repository files, the running timer, or the request. The generated monthly records and task index contain **committed repository data only**; a committed `active/{login}.json`, when present, is provisional running context, not completed time. A locally running timer does not block the read, but locally queued writes (including a pending Stop) defer the snapshot so uncommitted work is not silently represented as complete. The worker checks the durable tracking revision, timer, queue, configuration, permission, and nonce across the read and immediately before publishing the complete marker. A changed state leaves the same request retryable with a sanitized nonce-scoped `.retryable.json` status file; no partial completion is published. The CLI validates the exact nonce and owner-only status file before promptly returning a retryable result; it accepts completed time only after verifying the marker, manifest, hashes, and file inventory. A mere folder connection or request is not a completed snapshot. Browsers without File System Access support cannot connect the folder.
+
+The extension reads the CLI's private `task-work.v1.json` projection separately. A `hermes-session` row contributes verified parent tokens to exactly one task on the local day of session close. Request ordinal zero is reserved for that row. It has no duration, calendar marker or native session identifier. Per-request totals can therefore be lower than the task total. These measurements stay local.
+
+Each request still verifies the repository identity and current branch tree. Monthly files can reuse existing report-cache bytes only after checking the repository and branch, exact path, byte size and Git blob hash against that tree. Misses fetch up to four files concurrently. The task index, user metadata and active record are read afresh. Browser access and a valid directory grant are required for a fresh snapshot. The Activity tab can remain closed.
+
+When either timer exists, the manifest-hashed `.clockoli/provisional-active-context.json` labels the extension-local running timer separately from the pinned Git running record. The two may share an ID but neither enters completed monthly time or task-index totals. The local timer is read-only and may change after this point-in-time snapshot; a new request observes its newer state.
+
+The bridge generation also contains `.clockoli/attribution-relationships.json` (version 1), covered by the manifest hash and completion marker. Only canonical GitHub issue/PR tasks in the committed time snapshot are candidates. The extension queries GitHub's `closingIssuesReferences` relationship connection through its existing authorized client; a returned PR→issue closing reference is recorded as a verified `references` edge, not as proof the issue was actually closed. `first_known_at` is the time Clockoli observed the relationship, not GitHub's creation time. Descriptions, body links, and existing work-record metadata never establish verified edges. If the GitHub relationship API is denied, incomplete, or over the bounded limits (128 distinct tracked GitHub tasks, 16 PRs, 100 referenced issues per PR, or 256 edges in total), the graph is empty; no manual relationship file or source-repository write is required. A complete marker still identifies a complete time snapshot, not a promise that GitHub relationship metadata was available.
+
 ## Access and privacy
 
 Anyone with read access to a time repository can inspect stored task URLs, titles, timestamps, descriptions, and Git history. Use separate repositories for groups with different access requirements.
@@ -122,3 +136,17 @@ Anyone with read access to a time repository can inspect stored task URLs, title
 A source repository does not receive time entries or need Clockoli write access just because you track an issue from it. Local hourly rates and invoices are never stored in the time repository.
 
 See [Data, privacy, and security](data-and-privacy.md) for access boundaries and [Sync and offline work](sync.md) for what happens when writes are delayed.
+
+### Daily AI results
+
+After connecting the bridge and granting the CLI history and inference consent,
+use `clockoli attribution background enable` on macOS. The opt-in login agent
+collects every five minutes and schedules matching every fifteen minutes.
+Activity and Top tasks check the local export on focus and every minute while
+visible. Expand the AI status for collection, matching and publication times.
+Delayed results stay visible for their original dates while the same account,
+branch and repository remain authorized. A dash indicates unknown or uncovered
+time. A zero requires a fully covered interval. Revoked folder access hides
+results. Check `clockoli attribution background status` or restore folder access
+in Settings if updates stop. Use `clockoli attribution background disable` to
+stop the login job without deleting the local history or changing a timer.

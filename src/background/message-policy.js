@@ -1,3 +1,4 @@
+import { validateSemanticRequest } from '../agents/semantic-matching.js';
 import { normalizeIssue, normalizeStoredTaskIdentity, normalizeTaskUrl, parseGitHubProjectPaneIssueUrl, parseIssueUrl, validateEntryId, validatePathSegment } from '../domain/values.js';
 
 const CONTENT_MESSAGES = new Set([
@@ -24,6 +25,8 @@ const EXTENSION_MESSAGES = new Set([
   'CLEAR_LOCAL_CONFIGURATION', 'MERGE_TASKS', 'GET_ADDON_SETTINGS', 'SET_ADDON_ENABLED',
   'GET_CLOCKIFY_MIGRATION_PREVIEW', 'GET_CLOCKIFY_MIGRATION_SUGGESTIONS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'CONFIRM_CLOCKIFY_MIGRATION', 'RESTORE_CLOCKIFY_MIGRATION_PREVIEW', 'INVITE_MIGRATED_USER',
   'CLEANUP_CLOCKIFY_TEST_IMPORTS', 'DELETE_ALL_CLOCKOLI_RECORDS',
+  'GET_TASK_WORK', 'LOAD_AI_ANALYTICS', 'GET_AI_PRICING',
+  'AGENT_COLLECTOR_STATUS', 'AGENT_COLLECTOR_CONTROL', 'AGENT_WORKFLOW_SUMMARY', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY',
 ]);
 const COMPLETED_MUTATION_MESSAGES = new Set([
   'EDIT_ENTRIES', 'QUEUE_ENTRY_EDIT', 'QUEUE_ENTRY_DELETE', 'QUEUE_ENTRIES_EDIT', 'DELETE_ENTRY',
@@ -60,6 +63,94 @@ export function assertMessageAllowed(type, sender, extensionOrigin) {
     throw new Error(`Message ${type} is not allowed from this sender`);
   }
   return context.kind;
+}
+
+export function taskWorkRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'GET_TASK_WORK' ||
+      assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
+      !['src/times/times.html', 'src/tasks/tasks.html'].some(path => sender.url === extensionOrigin + path))
+    throw new Error('Invalid task work request');
+  const fields = Object.keys(message).sort().join(',');
+  if (fields === 'type') return null;
+  if (fields !== 'from,to,type' || !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to)
+      || message.from < 0 || message.to > 253402300799999 || message.from >= message.to
+      || message.to - message.from > (sender.url.endsWith('/tasks.html') ? 367 : 32) * 86400000) throw new Error('Invalid task work period');
+  return { start: message.from, end: message.to };
+}
+
+export function analyticsRequest(message, sender, extensionOrigin, now = Date.now()) {
+  if (message?.type !== 'LOAD_AI_ANALYTICS' ||
+      assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
+      sender?.url?.split(/[?#]/, 1)[0] !== extensionOrigin + 'src/analytics/analytics.html') throw new Error('Invalid AI analytics request');
+  const fields = Object.keys(message).sort().join(',');
+  if (fields === 'history,type' && message.history === true) return { start: 0, end: now + 1 };
+  if (fields !== 'from,to,type' ||
+      !Number.isSafeInteger(message.from) || !Number.isSafeInteger(message.to) ||
+      message.from < 0 || message.to > 253402300799999 || message.from >= message.to ||
+      message.to - message.from > 367 * 86400000) throw new Error('Invalid AI analytics request');
+  return { start: message.from, end: message.to };
+}
+
+export function pricingRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'GET_AI_PRICING' || Object.keys(message).length !== 1
+      || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension'
+      || !['analytics/analytics.html', 'times/times.html', 'tasks/tasks.html']
+        .some(path => sender?.url?.split(/[?#]/, 1)[0] === extensionOrigin + 'src/' + path)) {
+    throw new Error('Invalid AI pricing request');
+  }
+}
+
+export function agentMatchingStatusRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'AGENT_MATCHING_STATUS' || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension' ||
+      sender?.url !== extensionOrigin + 'src/times/times.html' || Object.keys(message).length !== 1) throw new Error('Invalid matching status request');
+}
+export function agentSemanticRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'AGENT_SEMANTIC_CLASSIFY'
+      || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension'
+      || sender?.url !== extensionOrigin + 'src/times/times.html') throw new Error('Only Activity can classify agent turns');
+  return validateSemanticRequest(message);
+}
+export function agentMatchingRequest(message, sender, extensionOrigin) {
+  if (!['AGENT_MATCHING_DIAGNOSTICS', 'AGENT_SEMANTIC_PREVIEW'].includes(message?.type)
+      || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension'
+      || sender?.url !== extensionOrigin + 'src/times/times.html'
+      || Object.keys(message).sort().join(',') !== 'date,type'
+      || typeof message.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(message.date)) throw new Error('Invalid matching diagnostic request');
+  const utc = new Date(message.date + 'T00:00:00.000Z');
+  if (!Number.isFinite(utc.getTime()) || utc.toISOString().slice(0, 10) !== message.date ||
+      utc.getUTCFullYear() < 1970 || utc.getUTCFullYear() > 9998) throw new Error('Invalid matching date');
+  return { date: message.date };
+}
+
+export function agentWorkflowRequest(message, sender, extensionOrigin) {
+  if (message?.type !== 'AGENT_WORKFLOW_SUMMARY'
+      || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension'
+      || sender?.url !== extensionOrigin + 'src/times/times.html'
+      || Object.keys(message).sort().join(',') !== 'period,provider,thresholdMinutes,type'
+      || !['today', '7d', '30d', 'all'].includes(message.period)
+      || !['all', 'codex', 'claude'].includes(message.provider)
+      || ![5, 15, 30].includes(message.thresholdMinutes)) {
+    throw new Error('Invalid agent workflow request');
+  }
+  return { period: message.period, provider: message.provider, thresholdMinutes: message.thresholdMinutes };
+}
+
+export function agentCollectorRequest(message, sender, extensionOrigin) {
+  if (!message || !['AGENT_COLLECTOR_STATUS', 'AGENT_COLLECTOR_CONTROL'].includes(message.type)
+      || assertMessageAllowed(message.type, sender, extensionOrigin) !== 'extension'
+      || sender?.url !== `${extensionOrigin}src/options/options.html`) {
+    throw new Error('Agent collector access requires Settings');
+  }
+  if (message.type === 'AGENT_COLLECTOR_STATUS') {
+    if (Object.keys(message).join(',') !== 'type') throw new Error('Invalid agent status request');
+    return { action: 'status' };
+  }
+  if (Object.keys(message).sort().join(',') !== 'action,provider,type'
+      || !['codex', 'claude'].includes(message.provider)
+      || !['scan', 'pause', 'resume', 'forget'].includes(message.action)) {
+    throw new Error('Invalid agent collector control');
+  }
+  return { action: message.action, provider: message.provider };
 }
 
 export function cachedViewRequest(message, sender, extensionOrigin) {

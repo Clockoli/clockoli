@@ -86,6 +86,11 @@
     return activityViewSave;
   }
   let timelineInstance = null;
+  let taskWorkView = null;
+  if (timesMode) globalThis.addEventListener?.('clockoli:task-work', event => {
+    taskWorkView = event.detail;
+    timelineInstance?.setTaskWork(taskWorkView);
+  });
   let timelineWindow = null;
   let timelineEntriesById = new Map();
   let timelineQueueIndicator = null;
@@ -1168,6 +1173,7 @@
       selectedTimesCalendarLoadingId = null;
     }
     const nextWeek = weekWindow(range.start).start;
+    if (timesMode) globalThis.dispatchEvent?.(new CustomEvent('clockoli:task-work-range', { detail: range }));
     (timesMode ? shadow : shadow)?.querySelector('.timeline-edit-error')?.remove();
     const previousWeek = selectedWeekStart;
     const previousActivityView = activityTimelineView, previousTimelineView = timelineView;
@@ -4513,6 +4519,7 @@
           catch (error) { setError(error, 'edit'); throw error; }
         },
         });
+        if (timesMode && taskWorkView) timelineInstance.setTaskWork(taskWorkView);
         if ((!timesMode || focusCurrentActivityWeek) && periodStart === weekWindow(Date.now()).start) timelineInstance.scrollToEnd();
         if (focusCurrentActivityWeek && timelineInstance.getViewMode?.() === 'timeline') {
           activityInitialFocusMounted = true;

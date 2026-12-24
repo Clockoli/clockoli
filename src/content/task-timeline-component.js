@@ -4900,6 +4900,7 @@
     let deferredUpdate = null;
     let deferredFlushTimer = null;
     let timelineApi = null;
+    let workView = null;
 
     const style = document.createElement('style');
     style.dataset.clockoliTaskTimeline = 'true';
@@ -5056,7 +5057,7 @@
       timeline.interactionPausedRunning = false;
       if (task) timeline.runningTimer = setInterval(() => timeline._tickRunningTask?.(), 1_000);
       timeline._renderAll?.({ invalidateRulerScales: false });
-      styleTasks();
+      renderStyledTasks();
       renderActions();
     }
 
@@ -5123,7 +5124,7 @@
       task.end = state.rollbackBefore.end;
       timeline.tasks.sort((left, right) => left.start - right.start || left.end - right.end);
       timeline._renderAll();
-      styleTasks();
+      renderStyledTasks();
     }
 
     const now = Number(initialProps.now) || Date.now();
@@ -5198,7 +5199,7 @@
         const state = { event, rollbackBefore: event.before, rejected: false, historyEntry };
         states.push(state);
         editStates.set(edit.id, states);
-        styleTasks();
+        renderStyledTasks();
         void Promise.resolve().then(() => props.onEditCommit(edit))
           .then(value => {
             if (value === false) throw new Error('edit callback rejected operation');
@@ -5215,7 +5216,7 @@
               editStates.delete(edit.id);
             } else pendingEdits.set(edit.id, remaining);
             if (!destroyed) {
-              styleTasks();
+              renderStyledTasks();
               scheduleDeferredFlush();
               resumePendingResize();
             }
@@ -5606,6 +5607,11 @@
       if (typeof renderEmptyCalendarDays === 'function') renderEmptyCalendarDays();
     }
 
+    function renderStyledTasks() {
+      styleTasks();
+      workView?.render(timeline, resolveColor, sourceItem);
+    }
+
     function resizeDescription(field) {
       const count = String(field.value || '').split('\n').length;
       field.rows = Math.min(8, Math.max(1, count));
@@ -5659,6 +5665,10 @@
       }
       const label = `${values[0]} – ${values[1]} · ${values[2]}`;
       if (time.textContent !== label) time.textContent = label;
+      if (workView && !primary.querySelector('.work-open')) {
+        const details = workView.details(item.url, item.destinationId);
+        if (details) primary.append(details);
+      }
     }
 
     function renderActions() {
@@ -5858,7 +5868,7 @@
     timeline.shadow.addEventListener('pointerdown', permissionEvent, true);
     timeline.shadow.addEventListener('keydown', permissionEvent, true);
     timeline.viewport.addEventListener('scroll', () => {
-      styleTasks();
+      renderStyledTasks();
       if (!suppressViewportScroll) notifyView();
     }, { passive: true });
     if (props.weeklyCalendar) {
@@ -5869,13 +5879,20 @@
     }
     host.addEventListener('timelinezoom', notifyView);
     host.addEventListener('timeline:viewmodechange', () => props.onViewModeChange?.(timeline.getViewMode()));
-    styleObserver = new MutationObserver(styleTasks);
+    styleObserver = new MutationObserver(records => {
+      // Running ticks can replace the vendor's cards without going through
+      // the adapter. Only redraw AI work for new cards, not our own badges.
+      const cardsReplaced = workView && records.some(record => record.target === timeline.calendarCanvas
+        && [...record.addedNodes].some(node => node.classList?.contains('calendar-task')));
+      if (cardsReplaced) renderStyledTasks();
+      else styleTasks();
+    });
     styleObserver.observe(timeline.shadow, { childList: true, subtree: true });
     detailsObserver = new MutationObserver(renderActions);
     detailsObserver.observe(timeline.detailsInfo, { childList: true, subtree: true });
     hydrateExternalState();
     applyView(initialProps.view);
-    styleTasks();
+    renderStyledTasks();
     requestAnimationFrame(() => { suppressViewportScroll = false; });
 
     // The component first draws before the page settles (998px, then 1000px) and relied on a
@@ -5912,7 +5929,7 @@
       timeline._renderAll({ invalidateRulerScales: false });
       timeline._setScrollLeft(timeline.timeToX(center) - timeline._viewportWidthNow() / 2);
       timeline._updateTimelineMeta();
-      styleTasks();
+      renderStyledTasks();
     }
 
     function scheduleResize() {
@@ -6009,7 +6026,7 @@
         // the user was actually viewing, not the clamped pixel scroll value.
         timeline._setScrollLeft(timeline.timeToX(anchorTime) - previousWidth / 2);
       }
-      styleTasks();
+      renderStyledTasks();
       requestAnimationFrame(() => { suppressViewportScroll = false; });
     }
 
@@ -6092,7 +6109,7 @@
           viewport.scrollLeft = Math.max(0, metrics.timeAxisWidth + (dayIndex + 0.5) * metrics.dayWidth - viewport.clientWidth / 2);
           timeline.calendarCanvas.style.setProperty('--clockoli-calendar-scroll-left', `${viewport.scrollLeft}px`);
         }
-        styleTasks();
+        renderStyledTasks();
       },
       getViewMode() { return timeline.getViewMode(); },
       captureCalendarScroll() {
@@ -6107,6 +6124,12 @@
       setCalendarRange(range) { timeline.setCalendarRange(range); },
       shiftCalendar(direction) { timeline.shiftCalendar(direction); },
       getCalendarRange() { return timeline.getCalendarRange(); },
+      setTaskWork(view) {
+        workView = view;
+        timeline.detailsInfo.querySelector('.work-open')?.remove();
+        renderStyledTasks();
+        renderActions();
+      },
       __timeline: timeline,
     };
     return timelineApi;

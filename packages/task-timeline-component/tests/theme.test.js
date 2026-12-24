@@ -80,7 +80,9 @@ function staleClasses(css) {
   const vendorClasses = new Set(rules(vendorStyle).flatMap(rule => [...rule.selector.matchAll(/\.([a-z][\w-]*)/gi)].map(match => match[1])));
   const createdClasses = [...adapter.matchAll(/\.className = '([^']+)'|\.classList\.(?:add|toggle|remove)\('([^']+)'/g)]
     .flatMap(match => (match[1] ?? match[2]).split(/\s+/));
-  const known = new Set([...vendorClasses, ...createdClasses]);
+  const conditionalClasses = [...adapter.matchAll(/\.className = '[^']+'\s*\+\s*\([^)]*\?\s*'([^']+)'\s*:\s*'([^']+)'\)/g)]
+    .flatMap(match => [match[1], match[2]]);
+  const known = new Set([...vendorClasses, ...createdClasses, ...conditionalClasses]);
   return [...new Set(rules(css).flatMap(rule => [...rule.selector.matchAll(/\.([a-z][\w-]*)/gi)].map(match => match[1])))].filter(name => !known.has(name));
 }
 

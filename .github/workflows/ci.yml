@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ai-attribution-mvp]
   pull_request:
   workflow_dispatch:
 
@@ -26,6 +26,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm test
       - run: npm run test:browser
+      - name: Agent Collector browser regressions
+        run: npm run test:browser:agents
       - run: npm run check
       - name: Verify Corresponding Source archive
         run: |
@@ -72,6 +74,17 @@ jobs:
       - name: Verify clean-ref Firefox release package
         run: python3 scripts/build-release.py --target firefox --release-ref HEAD "$RUNNER_TEMP/Clockoli-firefox.xpi"
       - run: npm run lint:firefox
+      - name: Upload feature branch packages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feature/ai-attribution-mvp'
+        uses: actions/upload-artifact@v4
+        with:
+          name: clockoli-extension-feature
+          path: |
+            ${{ runner.temp }}/Clockoli-chrome.zip
+            ${{ runner.temp }}/Clockoli-firefox.xpi
+            ${{ runner.temp }}/Clockoli-source.zip
+          if-no-files-found: error
+          retention-days: 7
 
   # Keep the Corresponding Source rebuild independent of the UI/E2E tests.
   # A flaky browser test must not prevent verification of release compliance.

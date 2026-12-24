@@ -1,4 +1,6 @@
 import { mountRunningStatus } from '../ui/running-status.js';
+import { getAgentRoot, setAgentRoot } from '../storage/agent-activity-store.js';
+import { getPersonalTimeBridgeHandle, setPersonalTimeBridgeHandle, deletePersonalTimeBridgeHandle } from '../storage/personal-time-bridge-store.js';
 import { onboardingStep, parseRepositoryTarget, selectOnlyEligibleRepository, settleBeforeDeadline } from './onboarding-flow.js';
 import { invoicingSettings, normalizeInvoicingSettings, normalizeProjects, parseRateFields } from '../domain/local-settings.js';
 import { taskPeriodRange } from '../domain/tasks.js';
@@ -3685,6 +3687,250 @@ async function checkSignInRecovery() {
     }
   } catch { /* Keep sign-in available when the local state cannot be checked. */ }
   finally { authRecoveryChecking = false; }
+}
+
+// Bridge handles remain in this extension page's IndexedDB and memory, never in
+// the DOM, local settings backups, or runtime messages. Worker servicing is separate.
+let personalTimeBridgeHandle = null;
+let personalTimeBridgePermission = 'unknown';
+let personalTimeBridgeBusy = true;
+const personalTimeBridgeSupported = typeof window.showDirectoryPicker === 'function' && window.isSecureContext;
+
+function personalTimeBridgeFeedback(text, kind = '') {
+  const node = $('personal-time-bridge-feedback');
+  node.textContent = text;
+  node.className = `form-feedback ${kind}`.trim();
+}
+
+function renderPersonalTimeBridge() {
+  const badge = $('personal-time-bridge-status');
+  badge.textContent = !personalTimeBridgeSupported ? 'Unavailable'
+    : !personalTimeBridgeHandle ? 'Not connected'
+      : personalTimeBridgePermission === 'granted' ? 'Connected' : 'Access needed';
+  badge.className = `badge${badge.textContent === 'Connected' ? ' ready' : ''}`;
+  $('personal-time-bridge-select').disabled = personalTimeBridgeBusy || !personalTimeBridgeSupported;
+  $('personal-time-bridge-restore').hidden = !personalTimeBridgeSupported || !personalTimeBridgeHandle || personalTimeBridgePermission === 'granted';
+  $('personal-time-bridge-restore').disabled = personalTimeBridgeBusy;
+  $('personal-time-bridge-disconnect').disabled = personalTimeBridgeBusy || !personalTimeBridgeHandle;
+}
+
+async function checkPersonalTimeBridgePermission() {
+  if (!personalTimeBridgeHandle) { personalTimeBridgePermission = 'unknown'; return; }
+  try {
+    personalTimeBridgePermission = await personalTimeBridgeHandle.queryPermission({ mode: 'readwrite' });
+  } catch { personalTimeBridgePermission = 'unknown'; }
+}
+
+async function initPersonalTimeBridge() {
+  if (!personalTimeBridgeSupported) {
+    personalTimeBridgeBusy = false;
+    personalTimeBridgeFeedback('Folder access is unavailable in this browser.', 'error');
+    renderPersonalTimeBridge();
+    return;
+  }
+  try {
+    personalTimeBridgeHandle = await getPersonalTimeBridgeHandle();
+    if (personalTimeBridgeHandle?.kind !== 'directory' || personalTimeBridgeHandle.name !== 'bridge') {
+      personalTimeBridgeHandle = null;
+      personalTimeBridgeFeedback('Saved folder access is invalid. Select the bridge folder again.', 'error');
+    }
+    await checkPersonalTimeBridgePermission();
+  } catch { personalTimeBridgeFeedback('Saved folder access could not be loaded.', 'error'); }
+  finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+}
+
+$('personal-time-bridge-select').addEventListener('click', async () => {
+  if (!personalTimeBridgeSupported || personalTimeBridgeBusy) return;
+  personalTimeBridgeBusy = true;
+  personalTimeBridgeFeedback('');
+  renderPersonalTimeBridge();
+  try {
+    const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    if (handle?.kind !== 'directory' || handle.name !== 'bridge') {
+      personalTimeBridgeFeedback('Select the bridge folder, not its parent or another folder.', 'error');
+      return;
+    }
+    // Request directly after the picker, while the original user gesture is active.
+    if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+      personalTimeBridgeFeedback('Read and write access was not granted. Select the folder again to retry.', 'error');
+      return;
+    }
+    await setPersonalTimeBridgeHandle(handle);
+    personalTimeBridgeHandle = handle;
+    personalTimeBridgePermission = 'granted';
+    personalTimeBridgeFeedback('Folder connected. Clockoli CLI snapshot requests can now be serviced in the background.');
+  } catch (error) {
+    if (error?.name !== 'AbortError') personalTimeBridgeFeedback('Could not save folder access. Try again in a supported browser.', 'error');
+  } finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+});
+
+$('personal-time-bridge-restore').addEventListener('click', async () => {
+  if (!personalTimeBridgeSupported || personalTimeBridgeBusy || !personalTimeBridgeHandle) return;
+  personalTimeBridgeBusy = true;
+  renderPersonalTimeBridge();
+  try {
+    // Cached on page load: no storage read can consume this click's activation.
+    const permission = personalTimeBridgeHandle.requestPermission({ mode: 'readwrite' });
+    personalTimeBridgePermission = await permission;
+    personalTimeBridgeFeedback(personalTimeBridgePermission === 'granted'
+      ? 'Access restored. Clockoli CLI snapshot requests can now be serviced in the background.'
+      : 'Read and write access was not granted. Try Restore access again.', personalTimeBridgePermission === 'granted' ? '' : 'error');
+  } catch (error) {
+    if (error?.name !== 'AbortError') personalTimeBridgeFeedback('Could not restore access. Try again.', 'error');
+  } finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+});
+
+$('personal-time-bridge-disconnect').addEventListener('click', async () => {
+  if (personalTimeBridgeBusy || !personalTimeBridgeHandle) return;
+  personalTimeBridgeBusy = true;
+  renderPersonalTimeBridge();
+  try {
+    await deletePersonalTimeBridgeHandle();
+    personalTimeBridgeHandle = null;
+    personalTimeBridgePermission = 'unknown';
+    personalTimeBridgeFeedback('Folder disconnected.');
+  } catch { personalTimeBridgeFeedback('Could not disconnect the folder. Try again.', 'error'); }
+  finally { personalTimeBridgeBusy = false; renderPersonalTimeBridge(); }
+});
+
+renderPersonalTimeBridge();
+void initPersonalTimeBridge();
+
+// Handles never cross the runtime-message boundary; only this extension page stores
+// and requests permission for them. The worker receives provider/action strings.
+const agentProviders = { codex: 'sessions', claude: 'projects' };
+const agentRoots = { codex: null, claude: null };
+const agentStatus = { codex: null, claude: null };
+const agentBusy = { codex: false, claude: false };
+const agentFolderSupported = typeof window.showDirectoryPicker === 'function' && window.isSecureContext;
+
+function agentFeedback(provider, text, kind = '') {
+  const node = $(`agent-${provider}-feedback`);
+  node.textContent = text;
+  node.className = `form-feedback ${kind}`.trim();
+}
+
+function safeAgentCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function renderAgent(provider) {
+  const status = agentStatus[provider];
+  const hasRoot = Boolean(agentRoots[provider]);
+  const connected = status?.connected === true && hasRoot;
+  const permission = status?.permission;
+  const paused = status?.paused === true;
+  const needsAccess = hasRoot && !paused && permission !== 'granted';
+  const available = agentFolderSupported && !agentBusy[provider];
+  const badge = $(`agent-${provider}-status`);
+  badge.textContent = !agentFolderSupported ? 'Unavailable' : !connected ? 'Not connected'
+    : paused ? 'Paused' : needsAccess ? 'Access needed' : status?.backlog ? 'Scanning' : 'Connected';
+  badge.className = `badge${connected && !needsAccess && !paused ? ' ready' : ''}`;
+  $(`agent-${provider}-select`).disabled = !available;
+  const restore = $(`agent-${provider}-restore`);
+  restore.hidden = !needsAccess || !agentFolderSupported;
+  restore.disabled = !available;
+  const toggle = $(`agent-${provider}-pause`);
+  toggle.textContent = paused ? 'Resume' : 'Pause';
+  toggle.disabled = !available || !connected || needsAccess;
+  $(`agent-${provider}-scan`).disabled = !available || !connected || needsAccess || paused;
+  $(`agent-${provider}-forget`).disabled = !available || !hasRoot;
+  const diagnostics = $(`agent-${provider}-diagnostics`);
+  if (!connected) { diagnostics.textContent = ''; return; }
+  const count = key => safeAgentCount(status?.[key]);
+  const code = typeof status?.errorCode === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(status.errorCode)
+    ? status.errorCode : 'none';
+  diagnostics.textContent = `Files visited: ${count('filesVisited')} · Advanced: ${count('filesAdvanced')} · Bytes read: ${count('bytesRead')} · Backlog: ${status?.backlog ? 'yes' : 'no'} · Blocked: ${count('blockedFiles')} · Archived: ${count('archivedFiles')} (incomplete: ${count('archivedIncompleteFiles')}, older parser: ${count('archivedOlderParserFiles')}) · Runs: ${count('runNumber')} · Error code: ${code}`;
+}
+
+async function refreshAgentStatus() {
+  if (!agentFolderSupported) return;
+  if (!Object.values(agentRoots).some(Boolean)) {
+    for (const provider of Object.keys(agentProviders)) { agentStatus[provider] = null; renderAgent(provider); }
+    return;
+  }
+  try {
+    const result = await send({ type: 'AGENT_COLLECTOR_STATUS' });
+    for (const provider of Object.keys(agentProviders)) {
+      agentStatus[provider] = result?.providers?.[provider] || null;
+      renderAgent(provider);
+    }
+  } catch {
+    for (const provider of Object.keys(agentProviders)) agentFeedback(provider, 'Collector status is unavailable. Retry by reopening Settings.', 'error');
+  }
+}
+
+async function initAgentSettings() {
+  $('agent-support').hidden = agentFolderSupported;
+  for (const provider of Object.keys(agentProviders)) {
+    renderAgent(provider);
+    if (!agentFolderSupported) continue;
+    try { agentRoots[provider] = await getAgentRoot(provider); }
+    catch { agentFeedback(provider, 'Saved folder access could not be loaded.', 'error'); }
+    renderAgent(provider);
+  }
+  await refreshAgentStatus();
+}
+
+async function withAgentAction(provider, action) {
+  if (!agentFolderSupported || agentBusy[provider]) return;
+  agentBusy[provider] = true;
+  agentFeedback(provider, '');
+  renderAgent(provider);
+  try {
+    if (action === 'select') {
+      const handle = await window.showDirectoryPicker({ mode: 'read' });
+      if (handle?.kind !== 'directory' || handle.name !== agentProviders[provider]) {
+        agentFeedback(provider, `Select the ${agentProviders[provider]} folder, not its parent or another folder.`, 'error');
+        return;
+      }
+      const permission = await handle.queryPermission({ mode: 'read' });
+      if (permission !== 'granted' && await handle.requestPermission({ mode: 'read' }) !== 'granted') {
+        agentFeedback(provider, 'Read access was not granted. Select the folder again to retry.', 'error');
+        return;
+      }
+      await setAgentRoot(provider, handle);
+      agentRoots[provider] = handle;
+      agentFeedback(provider, 'Folder connected. For background access, reopen Settings after closing all Clockoli pages. If access is needed, choose Restore access and Allow on every visit if Chrome offers it.');
+      await send({ type: 'AGENT_COLLECTOR_CONTROL', provider, action: 'scan' });
+    } else if (action === 'restore') {
+      const handle = agentRoots[provider];
+      if (!handle) return;
+      // Use the already loaded handle so the permission prompt retains this click's activation.
+      if (await handle.requestPermission({ mode: 'read' }) !== 'granted') {
+        agentFeedback(provider, 'Read access was not granted. Try Restore access again.', 'error');
+        return;
+      }
+      agentFeedback(provider, 'Access restored for now. Close all Clockoli pages to check whether background access persists; Chrome controls persistent permission.');
+      await send({ type: 'AGENT_COLLECTOR_CONTROL', provider, action: 'scan' });
+    } else {
+      if (action === 'scan' || action === 'resume') agentFeedback(provider, 'Scanning local metadata…');
+      await send({ type: 'AGENT_COLLECTOR_CONTROL', provider, action });
+      if (action === 'forget') agentRoots[provider] = null;
+    }
+    await refreshAgentStatus();
+  } catch (error) {
+    if (error?.name !== 'AbortError') agentFeedback(provider, 'Could not complete this action. Check folder access and try again.', 'error');
+  } finally {
+    agentBusy[provider] = false;
+    renderAgent(provider);
+  }
+}
+
+for (const provider of Object.keys(agentProviders)) {
+  for (const action of ['select', 'restore', 'pause', 'scan', 'forget']) {
+    $(`agent-${provider}-${action}`).addEventListener('click', () => {
+      const control = action === 'pause' && agentStatus[provider]?.paused ? 'resume' : action;
+      void withAgentAction(provider, control);
+    });
+  }
+}
+void initAgentSettings();
+if (typeof window.setInterval === 'function') {
+  const agentStatusTimer = window.setInterval(() => {
+    if (!document.hidden && Object.values(agentBusy).every(busy => !busy)) void refreshAgentStatus();
+  }, 15_000);
+  window.addEventListener('pagehide', () => window.clearInterval(agentStatusTimer));
 }
 
 scanOpenJoinInvitations().then(refreshState).then(refreshLocalPreferences).then(refreshAddonSettings).then(refreshMergeTasks).catch(error => message(error.message, 'error'));

@@ -37,6 +37,8 @@ const SETTINGS_KEYS = [BILLING_SETTINGS, LOCAL_RECENT_DAYS, PROJECTS, OTHER_PROJ
 const DESTINATION_REGISTRY = 'destinationRegistry';
 const DESTINATION_STATES = 'destinationStates';
 const ACTIVE_TIMER = 'activeTimer';
+const TRACKING_REVISION = 'trackingRevision';
+const TRACKING_STATE_KEYS = [DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER];
 const REPOSITORY_VERIFICATION = 'repositoryVerification';
 const LEGACY_TRACKING_KEYS = ['activeCache', 'recentCache', 'summaryCache', 'pendingWrites', 'user'];
 const V5_TRACKING_KEYS = [DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, 'dataVersion'];
@@ -44,7 +46,7 @@ const MIGRATION_KEYS = [
   'config', CONFIGURATION_GENERATION, ...LEGACY_TRACKING_KEYS, 'dataVersion', ...ONBOARDING_KEYS,
   'taskMetadataCache', 'reportCache', 'taskSearchCache', DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION,
 ];
-const ALL_KEYS = [REPOSITORY_CHOICE, JOIN_INVITATION, IGNORED_JOIN_INVITATIONS, 'config', 'token', AUTH, AUTH_GENERATION, PENDING_AUTH, PENDING_AUTH_GENERATION, DEVICE_ATTEMPT, 'reportCache', 'pageSnapshots', 'taskSearchCache', 'taskMetadataCache', 'timeOffTeamYearsV1', EXCHANGE_RATE_CACHE, ADDON_ENABLED, INTERFACE_WIDTH, TOOLBAR_CLICK_MODE, ACTIVITY_VIEW_MODE, ...ONBOARDING_KEYS, ...SETTINGS_KEYS, CONFIGURATION_GENERATION, ...Object.keys(DEFAULT_STATE), DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION];
+const ALL_KEYS = [REPOSITORY_CHOICE, JOIN_INVITATION, IGNORED_JOIN_INVITATIONS, 'config', 'token', AUTH, AUTH_GENERATION, PENDING_AUTH, PENDING_AUTH_GENERATION, DEVICE_ATTEMPT, 'reportCache', 'pageSnapshots', 'taskSearchCache', 'taskMetadataCache', 'timeOffTeamYearsV1', EXCHANGE_RATE_CACHE, ADDON_ENABLED, INTERFACE_WIDTH, TOOLBAR_CLICK_MODE, ACTIVITY_VIEW_MODE, ...ONBOARDING_KEYS, ...SETTINGS_KEYS, CONFIGURATION_GENERATION, ...Object.keys(DEFAULT_STATE), DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, TRACKING_REVISION, REPOSITORY_VERIFICATION];
 
 function preservedProjectClients(values) {
   if (!(values[BILLING_SETTINGS]?.invoicing?.clients ?? []).some(client => Array.isArray(client.projects) && client.projects.length)) return {};
@@ -54,6 +56,18 @@ function preservedProjectClients(values) {
 
 function generationValue(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function trackingRevisionValue(value) {
+  if (value === undefined) return 0;
+  if (!Number.isSafeInteger(value) || value < 0) throw storageFormatError('Invalid local tracking revision.');
+  return value;
+}
+
+function nextTrackingRevision(value) {
+  const current = trackingRevisionValue(value);
+  if (current === Number.MAX_SAFE_INTEGER) throw storageFormatError('Local tracking revision is exhausted.');
+  return current + 1;
 }
 
 function restoreAuthDecision(current, saved) {
@@ -340,7 +354,29 @@ export class IndexedDbBackend {
 }
 
 export class ChromeStore {
-  constructor(backend = new IndexedDbBackend()) { this.backend = backend; }
+  constructor(backend = new IndexedDbBackend(), resetDerivedData = null) {
+    this.backend = backend;
+    this.resetDerivedData = resetDerivedData;
+  }
+
+  // The counter is read and written under the same IndexedDB readwrite lock
+  // as the accepted state. Reading it before mutateMany would lose increments
+  // when two worker contexts accept changes concurrently.
+  mutateTracking(keys, mutate) {
+    return this.backend.mutateMany([...new Set([...keys, TRACKING_REVISION])], values => {
+      const mutation = mutate(values);
+      if (!mutation) return mutation;
+      const touched = TRACKING_STATE_KEYS.some(key => Object.hasOwn(mutation.set ?? {}, key)
+        || (mutation.delete ?? []).includes(key));
+      if (!touched || (values.dataVersion !== 5 && mutation.set?.dataVersion !== 5
+        && values[TRACKING_REVISION] === undefined)) return mutation;
+      return {
+        ...mutation,
+        set: { ...mutation.set, [TRACKING_REVISION]: nextTrackingRevision(values[TRACKING_REVISION]) },
+        delete: (mutation.delete ?? []).filter(key => key !== TRACKING_REVISION),
+      };
+    });
+  }
 
   async exportFullLocalBackup(password, localStorage = {}) {
     const entries = await this.backend.getAllEntries();
@@ -375,9 +411,16 @@ export class ChromeStore {
       }
     }
     await this.backend.replaceAllEntries(backup.entries, {
-      readKeys: [AUTH, AUTH_GENERATION, PENDING_AUTH_GENERATION, CONFIGURATION_GENERATION, 'token'],
+      readKeys: [AUTH, AUTH_GENERATION, PENDING_AUTH_GENERATION, CONFIGURATION_GENERATION, TRACKING_REVISION, 'dataVersion', 'token'],
       prepare: (entries, current) => {
         const restored = new Map(entries);
+        if (current.dataVersion === 5 || current[TRACKING_REVISION] !== undefined
+            || restored.get('dataVersion') === 5 || restored.has(TRACKING_REVISION)) {
+          const liveRevision = trackingRevisionValue(current[TRACKING_REVISION]);
+          const savedRevision = trackingRevisionValue(restored.get(TRACKING_REVISION));
+          restored.set(TRACKING_REVISION, nextTrackingRevision(Math.max(liveRevision, savedRevision)));
+          entries = [...restored];
+        }
         const savedAuth = fullBackupAuth(Object.fromEntries(entries));
         const liveAuth = fullBackupAuth(current);
         // GitHub invalidates both old tokens when a user token is refreshed.
@@ -422,8 +465,13 @@ export class ChromeStore {
     return { localStorage: backup.localStorage, githubLogin, authRestore };
   }
 
-  async resetFullLocalData() {
-    await this.backend.replaceAllEntries([]);
+  async resetFullLocalData({ preserveTrackingRevision = true } = {}) {
+    await this.backend.replaceAllEntries([], preserveTrackingRevision ? {
+      readKeys: [TRACKING_REVISION, 'dataVersion'],
+      prepare: (_, current) => current.dataVersion === 5 || current[TRACKING_REVISION] !== undefined
+        ? [[TRACKING_REVISION, nextTrackingRevision(current[TRACKING_REVISION])]] : [],
+    } : undefined);
+    await this.resetDerivedData?.();
   }
 
   // Only discard downloaded history and presentation caches. Recent records
@@ -495,7 +543,7 @@ export class ChromeStore {
   async saveJoinInvitation(repository) {
     const name = validateJoinRepository(repository);
     if (!name) throw new Error('Invalid Clockoli invitation repository');
-    await this.backend.mutateMany([JOIN_INVITATION, IGNORED_JOIN_INVITATIONS], values => ({
+    await this.mutateTracking([JOIN_INVITATION, IGNORED_JOIN_INVITATIONS], values => ({
       set: {
         [JOIN_INVITATION]: name,
         [IGNORED_JOIN_INVITATIONS]: (Array.isArray(values[IGNORED_JOIN_INVITATIONS]) ? values[IGNORED_JOIN_INVITATIONS] : [])
@@ -507,7 +555,7 @@ export class ChromeStore {
   async ignoreJoinInvitation(repository) {
     const name = validateJoinRepository(repository);
     if (!name) return;
-    await this.backend.mutateMany([JOIN_INVITATION, IGNORED_JOIN_INVITATIONS], values => {
+    await this.mutateTracking([JOIN_INVITATION, IGNORED_JOIN_INVITATIONS], values => {
       const ignored = (Array.isArray(values[IGNORED_JOIN_INVITATIONS]) ? values[IGNORED_JOIN_INVITATIONS] : [])
         .filter(item => validateJoinRepository(item) && item.toLowerCase() !== name.toLowerCase());
       return {
@@ -518,7 +566,7 @@ export class ChromeStore {
   }
 
   async clearJoinInvitation() {
-    await this.backend.mutateMany([JOIN_INVITATION], () => ({ delete: [JOIN_INVITATION] }));
+    await this.mutateTracking([JOIN_INVITATION], () => ({ delete: [JOIN_INVITATION] }));
   }
 
   // UI-only, credentials-free intent. This never configures a destination.
@@ -559,7 +607,7 @@ export class ChromeStore {
   async setAddonEnabled(id, enabled) {
     if (!KNOWN_ADDON_IDS.has(id)) throw new Error('Unknown known add-on');
     if (typeof enabled !== 'boolean') throw new Error('Add-on enabled state must be Boolean');
-    return this.backend.mutateMany([ADDON_ENABLED], values => {
+    return this.mutateTracking([ADDON_ENABLED], values => {
       const current = values[ADDON_ENABLED] && typeof values[ADDON_ENABLED] === 'object' ? values[ADDON_ENABLED] : {};
       const settings = Object.fromEntries([...KNOWN_ADDON_IDS].map(knownId => [knownId, current[knownId] === true]));
       settings[id] = enabled;
@@ -568,7 +616,7 @@ export class ChromeStore {
   }
 
   async mutateState(mutate) {
-    return this.backend.mutateMany([...Object.keys(DEFAULT_STATE), DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER], values => {
+    return this.mutateTracking([...Object.keys(DEFAULT_STATE), DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER], values => {
       if (values.dataVersion === 5 && values[DESTINATION_REGISTRY]?.defaultDestinationId) {
         return this.destinationMutation(values[DESTINATION_REGISTRY].defaultDestinationId, values, mutate);
       }
@@ -579,7 +627,7 @@ export class ChromeStore {
   }
 
   async patchStateIfGeneration(patch, expectedGeneration, destinationId = null) {
-    return this.backend.mutateMany(
+    return this.mutateTracking(
       [CONFIGURATION_GENERATION, ...V5_TRACKING_KEYS],
       values => {
         if (generationValue(values[CONFIGURATION_GENERATION]) !== expectedGeneration) return { result: false };
@@ -593,7 +641,7 @@ export class ChromeStore {
   }
 
   async ensureDataVersion(version) {
-    if (version !== 5) return this.backend.mutateMany(version === 4 ? MIGRATION_KEYS : Object.keys(DEFAULT_STATE), values => {
+    if (version !== 5) return this.mutateTracking(version === 4 ? MIGRATION_KEYS : Object.keys(DEFAULT_STATE), values => {
       const state = { ...structuredClone(DEFAULT_STATE), ...values };
       if (state.dataVersion === version) return { result: state };
       // Staged runtime callers may still request v4 after another context has
@@ -610,7 +658,7 @@ export class ChromeStore {
       const reset = { activeCache: null, recentCache: [], summaryCache: null, pendingWrites: [], dataVersion: version };
       return { set: reset, result: { ...state, ...reset } };
     });
-    return this.backend.mutateMany(MIGRATION_KEYS, values => {
+    return this.mutateTracking(MIGRATION_KEYS, values => {
       const currentVersion = Number.isSafeInteger(values.dataVersion) && values.dataVersion >= 0 ? values.dataVersion : 0;
       if (currentVersion > 5) throw storageFormatError(`Clockoli local data version ${currentVersion} is newer than supported version 5.`);
       if (currentVersion === 5) {
@@ -733,11 +781,12 @@ export class ChromeStore {
   }
 
   async getTrackingSnapshot() {
-    const values = await this.backend.getMany(V5_TRACKING_KEYS);
+    const values = await this.backend.getMany([...V5_TRACKING_KEYS, TRACKING_REVISION]);
     return {
       activeTimer: structuredClone(values[ACTIVE_TIMER] ?? null),
       destinationStates: structuredClone(values[DESTINATION_STATES] ?? emptyDestinationStates()),
       dataVersion: values.dataVersion ?? 0,
+      trackingRevision: trackingRevisionValue(values[TRACKING_REVISION]),
     };
   }
 
@@ -760,7 +809,7 @@ export class ChromeStore {
         || target.pendingActive?.id !== target.operation?.nextActive?.id) {
       throw new Error('Invalid cross-destination switch plan');
     }
-    return this.backend.mutateMany(V5_TRACKING_KEYS, values => {
+    return this.mutateTracking(V5_TRACKING_KEYS, values => {
       if (!validV5Structures(values)
           || !values[DESTINATION_REGISTRY].destinations[source.destinationId]
           || !values[DESTINATION_REGISTRY].destinations[target.destinationId]) {
@@ -792,7 +841,7 @@ export class ChromeStore {
   }
 
   async unblockCrossDestinationStart(destinationId, operationId) {
-    return this.backend.mutateMany(V5_TRACKING_KEYS, values => {
+    return this.mutateTracking(V5_TRACKING_KEYS, values => {
       if (!validV5Structures(values) || !values[DESTINATION_REGISTRY].destinations[destinationId]) return { result: false };
       const entries = structuredClone(values[DESTINATION_STATES].entries), target = destinationState(entries[destinationId]);
       const operation = target.pendingWrites?.[0];
@@ -819,9 +868,9 @@ export class ChromeStore {
         return projectedDestinationState(values, destinationId);
       },
       patchState: async patch => {
-        await this.backend.mutateMany(V5_TRACKING_KEYS, values => this.destinationMutation(destinationId, values, () => patch));
+        await this.mutateTracking(V5_TRACKING_KEYS, values => this.destinationMutation(destinationId, values, () => patch));
       },
-      mutateState: mutate => this.backend.mutateMany(
+      mutateState: mutate => this.mutateTracking(
         V5_TRACKING_KEYS, values => this.destinationMutation(destinationId, values, mutate),
       ),
     };
@@ -873,7 +922,7 @@ export class ChromeStore {
   }
 
   async saveDestinationVerification(destinationId, status, lastVerifiedAt) {
-    return this.backend.mutateMany(['dataVersion', DESTINATION_REGISTRY, REPOSITORY_VERIFICATION], values => {
+    return this.mutateTracking(['dataVersion', DESTINATION_REGISTRY, REPOSITORY_VERIFICATION], values => {
       if (values.dataVersion !== 5 || !values[DESTINATION_REGISTRY]?.destinations?.[destinationId]) {
         throw storageFormatError(`Destination ${destinationId} is not configured.`);
       }
@@ -884,7 +933,7 @@ export class ChromeStore {
   }
 
   async setDefaultDestination(destinationId) {
-    return this.backend.mutateMany(['dataVersion', DESTINATION_REGISTRY, CONFIGURATION_GENERATION, SETTINGS_REVISION], values => {
+    return this.mutateTracking(['dataVersion', DESTINATION_REGISTRY, CONFIGURATION_GENERATION, SETTINGS_REVISION], values => {
       if (values.dataVersion !== 5 || !values[DESTINATION_REGISTRY]?.destinations?.[destinationId]) {
         throw storageFormatError(`Destination ${destinationId} is not configured.`);
       }
@@ -900,7 +949,7 @@ export class ChromeStore {
   }
 
   async removeDestination(destinationId) {
-    return this.backend.mutateMany(
+    return this.mutateTracking(
       ['dataVersion', DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION,
         PROJECTS, 'reportCache', 'taskSearchCache', 'taskMetadataCache', CONFIGURATION_GENERATION, SETTINGS_REVISION],
       values => {
@@ -967,7 +1016,7 @@ export class ChromeStore {
   }
 
   async migrateLegacyPatAuth() {
-    return this.backend.mutateMany([AUTH, AUTH_GENERATION, 'token'], values => {
+    return this.mutateTracking([AUTH, AUTH_GENERATION, 'token'], values => {
       if (values[AUTH]) return { result: values[AUTH] };
       if (!values.token) return { result: null };
       const generation = (Number.isSafeInteger(values[AUTH_GENERATION]) && values[AUTH_GENERATION] >= 0 ? values[AUTH_GENERATION] : 0) + 1;
@@ -984,14 +1033,14 @@ export class ChromeStore {
   async saveDeviceAttempt(attempt) { await this.backend.setMany({ [DEVICE_ATTEMPT]: attempt }); }
 
   async replaceDeviceAttempt(attemptId, attempt) {
-    return this.backend.mutateMany([DEVICE_ATTEMPT], values => {
+    return this.mutateTracking([DEVICE_ATTEMPT], values => {
       if (!values[DEVICE_ATTEMPT] || values[DEVICE_ATTEMPT].id !== attemptId) return { result: false };
       return { set: { [DEVICE_ATTEMPT]: attempt }, result: true };
     });
   }
 
   async clearDeviceAttempt(attemptId = '') {
-    return this.backend.mutateMany([DEVICE_ATTEMPT], values => {
+    return this.mutateTracking([DEVICE_ATTEMPT], values => {
       const current = values[DEVICE_ATTEMPT];
       if (!current || (attemptId && current.id !== attemptId)) return { result: false };
       return { delete: [DEVICE_ATTEMPT], result: true };
@@ -999,7 +1048,7 @@ export class ChromeStore {
   }
 
   async saveAuthorizedGitHubApp(auth, attemptId) {
-    return this.backend.mutateMany([DEVICE_ATTEMPT, PENDING_AUTH_GENERATION], values => {
+    return this.mutateTracking([DEVICE_ATTEMPT, PENDING_AUTH_GENERATION], values => {
       if (values[DEVICE_ATTEMPT]?.id !== attemptId) return { result: false };
       const generation = (Number.isSafeInteger(values[PENDING_AUTH_GENERATION]) && values[PENDING_AUTH_GENERATION] >= 0 ? values[PENDING_AUTH_GENERATION] : 0) + 1;
       return {
@@ -1017,14 +1066,14 @@ export class ChromeStore {
   }
 
   async clearPendingGitHubAppAuth() {
-    await this.backend.mutateMany([PENDING_AUTH, PENDING_AUTH_GENERATION, DEVICE_ATTEMPT], values => {
+    await this.mutateTracking([PENDING_AUTH, PENDING_AUTH_GENERATION, DEVICE_ATTEMPT], values => {
       const generation = (Number.isSafeInteger(values[PENDING_AUTH_GENERATION]) && values[PENDING_AUTH_GENERATION] >= 0 ? values[PENDING_AUTH_GENERATION] : 0) + 1;
       return { set: { [PENDING_AUTH_GENERATION]: generation }, delete: [PENDING_AUTH, DEVICE_ATTEMPT], result: true };
     });
   }
 
   async rotatePendingGitHubAppAuth(expectedAuthGeneration, _expectedConfigurationGeneration, auth) {
-    return this.backend.mutateMany([PENDING_AUTH, PENDING_AUTH_GENERATION, AUTH, AUTH_GENERATION], values => {
+    return this.mutateTracking([PENDING_AUTH, PENDING_AUTH_GENERATION, AUTH, AUTH_GENERATION], values => {
       const pendingGeneration = Number.isSafeInteger(values[PENDING_AUTH_GENERATION]) && values[PENDING_AUTH_GENERATION] >= 0 ? values[PENDING_AUTH_GENERATION] : 0;
       if (pendingGeneration === expectedAuthGeneration && values[PENDING_AUTH]?.mode === 'github_app') {
         const generation = pendingGeneration + 1;
@@ -1044,7 +1093,7 @@ export class ChromeStore {
   }
 
   async rotateGitHubAppAuth(expectedAuthGeneration, _expectedConfigurationGeneration, auth) {
-    return this.backend.mutateMany([AUTH_GENERATION], values => {
+    return this.mutateTracking([AUTH_GENERATION], values => {
       const authGeneration = Number.isSafeInteger(values[AUTH_GENERATION]) && values[AUTH_GENERATION] >= 0 ? values[AUTH_GENERATION] : 0;
       if (authGeneration !== expectedAuthGeneration) return { result: false };
       const generation = authGeneration + 1;
@@ -1053,7 +1102,7 @@ export class ChromeStore {
   }
 
   async promoteToUserStorageBranch(expectedGeneration, expected, patch) {
-    return this.backend.mutateMany(
+    return this.mutateTracking(
       ['config', 'dataVersion', DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER,
         CONFIGURATION_GENERATION, 'activeCache', 'pendingWrites', 'recentCache', 'summaryCache', 'reportCache', 'taskSearchCache', 'taskMetadataCache'],
       values => {
@@ -1098,7 +1147,7 @@ export class ChromeStore {
   }
 
   async saveReportCache(value, expectedGeneration = null) {
-    return this.backend.mutateMany(['reportCache', CONFIGURATION_GENERATION], current => {
+    return this.mutateTracking(['reportCache', CONFIGURATION_GENERATION], current => {
       if (expectedGeneration !== null && generationValue(current[CONFIGURATION_GENERATION]) !== expectedGeneration) {
         return { result: false };
       }
@@ -1130,7 +1179,7 @@ export class ChromeStore {
   }
 
   async invalidateTaskSearchCache() {
-    return this.backend.mutateMany(['taskSearchCache'], current => ({
+    return this.mutateTracking(['taskSearchCache'], current => ({
       set: { taskSearchCache: { revision: (current.taskSearchCache?.revision ?? 0) + 1, dirty: true } }, result: true,
     }));
   }
@@ -1141,7 +1190,7 @@ export class ChromeStore {
           || !Array.isArray(value.readStatus) || JSON.stringify(value.scope) !== JSON.stringify(scope)))) {
       throw new Error('Invalid task search cache');
     }
-    return this.backend.mutateMany(['taskSearchCache', CONFIGURATION_GENERATION, AUTH_GENERATION], current => {
+    return this.mutateTracking(['taskSearchCache', CONFIGURATION_GENERATION, AUTH_GENERATION], current => {
       if (generationValue(current[CONFIGURATION_GENERATION]) !== scope.generation
           || generationValue(current[AUTH_GENERATION]) !== scope.authGeneration) return { result: false };
       if (expectedRevision !== undefined && (current.taskSearchCache?.revision ?? 0) !== expectedRevision) return { result: false };
@@ -1167,7 +1216,7 @@ export class ChromeStore {
 
   async savePageSnapshot(kind, scope, view, startedAt = Date.now()) {
     if (!['reports', 'tasks'].includes(kind) || !view?.configured) return false;
-    return this.backend.mutateMany(['pageSnapshots', CONFIGURATION_GENERATION, AUTH_GENERATION], values => {
+    return this.mutateTracking(['pageSnapshots', CONFIGURATION_GENERATION, AUTH_GENERATION], values => {
       if (generationValue(values[CONFIGURATION_GENERATION]) !== scope.generation
           || generationValue(values[AUTH_GENERATION]) !== scope.authGeneration
           || (values.pageSnapshots?.[kind]?.startedAt ?? -1) > startedAt) return { result: false };
@@ -1184,7 +1233,7 @@ export class ChromeStore {
   }
 
   async saveTaskMetadataCache(taskMetadataCache, expectedGeneration = null) {
-    return this.backend.mutateMany(['taskMetadataCache', CONFIGURATION_GENERATION], values => {
+    return this.mutateTracking(['taskMetadataCache', CONFIGURATION_GENERATION], values => {
       if (expectedGeneration !== null && generationValue(values[CONFIGURATION_GENERATION]) !== expectedGeneration) return { result: false };
       const current = values.taskMetadataCache;
       const entries = current?.version === 2 && current.entries && typeof current.entries === 'object'
@@ -1208,7 +1257,7 @@ export class ChromeStore {
   }
 
   async saveExchangeRateCache(value, expectedGeneration = null) {
-    return this.backend.mutateMany([EXCHANGE_RATE_CACHE, CONFIGURATION_GENERATION], current => {
+    return this.mutateTracking([EXCHANGE_RATE_CACHE, CONFIGURATION_GENERATION], current => {
       if (expectedGeneration !== null && generationValue(current[CONFIGURATION_GENERATION]) !== expectedGeneration) {
         return { result: false };
       }
@@ -1271,7 +1320,7 @@ export class ChromeStore {
 
   async setInterfaceWidth(width) {
     if (!['contained', 'full'].includes(width)) throw new Error('Invalid interface width');
-    return this.backend.mutateMany([INTERFACE_WIDTH], () => ({ set: { [INTERFACE_WIDTH]: width }, result: width }));
+    return this.mutateTracking([INTERFACE_WIDTH], () => ({ set: { [INTERFACE_WIDTH]: width }, result: width }));
   }
 
   async getToolbarClickMode() {
@@ -1281,7 +1330,7 @@ export class ChromeStore {
 
   async setToolbarClickMode(mode) {
     if (!['tab', 'popup'].includes(mode)) throw new Error('Invalid toolbar click mode');
-    return this.backend.mutateMany([TOOLBAR_CLICK_MODE], () => ({ set: { [TOOLBAR_CLICK_MODE]: mode }, result: mode }));
+    return this.mutateTracking([TOOLBAR_CLICK_MODE], () => ({ set: { [TOOLBAR_CLICK_MODE]: mode }, result: mode }));
   }
 
   async getActivityViewMode() {
@@ -1291,7 +1340,7 @@ export class ChromeStore {
 
   async setActivityViewMode(mode) {
     if (!['timeline', 'calendar', 'list'].includes(mode)) throw new Error('Invalid Activity view mode');
-    return this.backend.mutateMany([ACTIVITY_VIEW_MODE], () => ({ set: { [ACTIVITY_VIEW_MODE]: mode }, result: mode }));
+    return this.mutateTracking([ACTIVITY_VIEW_MODE], () => ({ set: { [ACTIVITY_VIEW_MODE]: mode }, result: mode }));
   }
 
   async saveBillingSettings(value, projectLinks = null, expectedRevision = null) {
@@ -1314,7 +1363,7 @@ export class ChromeStore {
         otherProjectClient: normalizeClient(projectLinks.otherProjectClient),
       };
     }
-    return this.backend.mutateMany([BILLING_SETTINGS, PROJECTS, OTHER_PROJECT_NAME, OTHER_PROJECT_CLIENT, SETTINGS_REVISION], values => {
+    return this.mutateTracking([BILLING_SETTINGS, PROJECTS, OTHER_PROJECT_NAME, OTHER_PROJECT_CLIENT, SETTINGS_REVISION], values => {
       const previousBilling = normalizeStoredBillingSettings(values[BILLING_SETTINGS] || {});
       const nextBilling = { ...previousBilling, ...value };
       // Deleting a client also removes that client's private rate card.
@@ -1349,7 +1398,7 @@ export class ChromeStore {
   }
 
   async reserveInvoiceNumber() {
-    return this.backend.mutateMany([BILLING_SETTINGS, PROJECTS, OTHER_PROJECT_NAME, OTHER_PROJECT_CLIENT, SETTINGS_REVISION], values => {
+    return this.mutateTracking([BILLING_SETTINGS, PROJECTS, OTHER_PROJECT_NAME, OTHER_PROJECT_CLIENT, SETTINGS_REVISION], values => {
       const billing = normalizeStoredBillingSettings(values[BILLING_SETTINGS] || {}), invoicing = invoicingSettings(billing);
       const sequence = invoicing.nextNumber;
       if (sequence >= 1e9) throw new Error('Invoice number sequence is exhausted');
@@ -1359,7 +1408,7 @@ export class ChromeStore {
   }
 
   async setQueueDiagnostics(enabled) {
-    return this.backend.mutateMany([SHOW_QUEUE_DIAGNOSTICS, SETTINGS_REVISION], values => {
+    return this.mutateTracking([SHOW_QUEUE_DIAGNOSTICS, SETTINGS_REVISION], values => {
       const revision = generationValue(values[SETTINGS_REVISION]) + 1;
       const showQueueDiagnostics = enabled === true;
       return {
@@ -1371,7 +1420,7 @@ export class ChromeStore {
 
   async updateDisplayPreferences(preferences = {}, expectedRevision = null) {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw new Error('Settings revision is invalid');
-    return this.backend.mutateMany(['config', 'dataVersion', DESTINATION_REGISTRY, ...SETTINGS_KEYS, CONFIGURATION_GENERATION], values => {
+    return this.mutateTracking(['config', 'dataVersion', DESTINATION_REGISTRY, ...SETTINGS_KEYS, CONFIGURATION_GENERATION], values => {
       const currentRevision = generationValue(values[SETTINGS_REVISION]);
       if (expectedRevision !== currentRevision) throw new Error('Settings changed in another page. Reload settings and try again.');
       const defaultConfig = values.dataVersion === 5
@@ -1431,7 +1480,7 @@ export class ChromeStore {
 
   async importSettings(text) {
     const imported = parseSettingsImport(text);
-    return this.backend.mutateMany(['config', 'dataVersion', DESTINATION_REGISTRY, CONFIGURATION_GENERATION, ...SETTINGS_KEYS], values => {
+    return this.mutateTracking(['config', 'dataVersion', DESTINATION_REGISTRY, CONFIGURATION_GENERATION, ...SETTINGS_KEYS], values => {
       const generation = generationValue(values[CONFIGURATION_GENERATION]) + 1;
       const revision = generationValue(values[SETTINGS_REVISION]) + 1;
       let projects = imported.projects;
@@ -1525,7 +1574,7 @@ export class ChromeStore {
 
   async markSettingsExported(revision) {
     const expected = Number(revision);
-    return this.backend.mutateMany([SETTINGS_REVISION, SETTINGS_EXPORTED_REVISION], values => {
+    return this.mutateTracking([SETTINGS_REVISION, SETTINGS_EXPORTED_REVISION], values => {
       const current = Number.isSafeInteger(values[SETTINGS_REVISION]) && values[SETTINGS_REVISION] >= 0 ? values[SETTINGS_REVISION] : 0;
       if (!Number.isSafeInteger(expected) || expected !== current) return { result: false };
       return { set: { [SETTINGS_EXPORTED_REVISION]: current }, result: true };
@@ -1533,7 +1582,7 @@ export class ChromeStore {
   }
 
   async upgradeLegacyRepositoryIdentity(expectedGeneration, expected, patch) {
-    return this.backend.mutateMany(
+    return this.mutateTracking(
       ['config', 'dataVersion', DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION,
         PROJECTS, CONFIGURATION_GENERATION],
       values => {
@@ -1576,7 +1625,7 @@ export class ChromeStore {
   }
 
   async savePatConfiguration(config, token, statePatch, identity = {}) {
-    return this.backend.mutateMany([
+    return this.mutateTracking([
       AUTH, AUTH_GENERATION, PENDING_AUTH, PENDING_AUTH_GENERATION, DEVICE_ATTEMPT,
       CONFIGURATION_GENERATION, 'dataVersion', DESTINATION_REGISTRY, DESTINATION_STATES,
       ACTIVE_TIMER, REPOSITORY_VERIFICATION, 'reportCache', 'taskMetadataCache',
@@ -1648,7 +1697,7 @@ export class ChromeStore {
   // Discovery may add already-provisioned destinations locally, but must never
   // replace coordinates, accepted work, defaults, or promote candidate credentials.
   async registerReadyGitHubAppRepositories(configs, expectedAuthGeneration, expectedConfigurationGeneration) {
-    return this.backend.mutateMany([
+    return this.mutateTracking([
       AUTH, AUTH_GENERATION, PENDING_AUTH, CONFIGURATION_GENERATION, 'dataVersion',
       DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION,
     ], values => {
@@ -1692,7 +1741,7 @@ export class ChromeStore {
   }
 
   async promotePendingGitHubAppAuthorization(configs, expected) {
-    return this.backend.mutateMany([
+    return this.mutateTracking([
       AUTH, AUTH_GENERATION, PENDING_AUTH, PENDING_AUTH_GENERATION, CONFIGURATION_GENERATION,
       'dataVersion', DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION,
     ], values => {
@@ -1745,7 +1794,7 @@ export class ChromeStore {
   }
 
   async repairGitHubAppRepositoryCoordinates(config, expectedAuthGeneration, expectedConfigurationGeneration) {
-    return this.backend.mutateMany([
+    return this.mutateTracking([
       AUTH, AUTH_GENERATION, PENDING_AUTH, CONFIGURATION_GENERATION, 'dataVersion', 'config', DESTINATION_REGISTRY,
     ], values => {
       if (values[AUTH]?.mode !== 'github_app' || values[PENDING_AUTH]
@@ -1770,7 +1819,7 @@ export class ChromeStore {
   }
 
   async saveGitHubAppConfiguration(config, statePatch, expectedAuthGeneration) {
-    return this.backend.mutateMany([
+    return this.mutateTracking([
       AUTH, AUTH_GENERATION, CONFIGURATION_GENERATION, 'dataVersion', DESTINATION_REGISTRY,
       DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION, ...LEGACY_TRACKING_KEYS, ...ONBOARDING_KEYS,
     ], values => {
@@ -1790,7 +1839,7 @@ export class ChromeStore {
   }
 
   async commitPendingGitHubAppConfiguration(config, statePatch, expectedPendingGeneration) {
-    return this.backend.mutateMany([
+    return this.mutateTracking([
       PENDING_AUTH, PENDING_AUTH_GENERATION, AUTH, AUTH_GENERATION, CONFIGURATION_GENERATION,
       'dataVersion', DESTINATION_REGISTRY, DESTINATION_STATES, ACTIVE_TIMER, REPOSITORY_VERIFICATION,
       ...LEGACY_TRACKING_KEYS, ...ONBOARDING_KEYS,
@@ -1825,7 +1874,7 @@ export class ChromeStore {
   }
 
   async removeCurrentAuthentication(expectedAuthGeneration) {
-    return this.backend.mutateMany([AUTH_GENERATION, PENDING_AUTH_GENERATION, CONFIGURATION_GENERATION], values => {
+    return this.mutateTracking([AUTH_GENERATION, PENDING_AUTH_GENERATION, CONFIGURATION_GENERATION], values => {
       const authGeneration = Number.isSafeInteger(values[AUTH_GENERATION]) && values[AUTH_GENERATION] >= 0 ? values[AUTH_GENERATION] : 0;
       if (authGeneration !== expectedAuthGeneration) return { result: false };
       const nextAuthGeneration = authGeneration + 1;
@@ -1839,7 +1888,7 @@ export class ChromeStore {
   }
 
   async clearConfig() {
-    await this.backend.mutateMany(ALL_KEYS, values => {
+    await this.mutateTracking(ALL_KEYS, values => {
       const next = key => (Number.isSafeInteger(values[key]) && values[key] >= 0 ? values[key] : 0) + 1;
       return {
         set: {

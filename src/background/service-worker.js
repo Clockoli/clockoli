@@ -12,7 +12,15 @@ import { createUlid } from '../domain/ulid.js';
 import { isUrlTaskIdentity, normalizeTaskUrl, parseGitHubProjectPaneIssueUrl, taskUrlOf } from '../domain/values.js';
 import { aggregateTaskParticipants, aggregateTrackedTasks } from '../domain/tasks.js';
 import { ChromeStore } from '../storage/chrome-store.js';
+import { getPersonalTimeBridgeHandle } from '../storage/personal-time-bridge-store.js';
+import { readPersonalTimeSnapshot } from '../services/personal-time-snapshot.js';
+import { writePersonalTimeTransport } from '../services/personal-time-transport.js';
+import { servicePersonalTimeBridge } from './personal-time-bridge.js';
 import { IndexedDbBackend } from '../storage/chrome-store.js';
+import { classifySemantic } from '../agents/semantic-matching.js';
+import { githubTask } from '../agents/task-matching.js';
+import { getAgentHealth, getAgentRootState, resetAgentActivity } from '../storage/agent-activity-store.js';
+import { AGENT_ALARM, controlAgentCollector, ensureAgentAlarm, getAgentCollectorStatus, getAgentMatchingDiagnostics, scanAgentActivity } from '../agents/collector.js';
 import { setAddonEnabled } from '../addons/service.js';
 import { normalizeClockifyDetailedReport } from '../addons/clockify/report-normalizer.js';
 import { normalizeClockifyDetailedCsv } from '../addons/clockify/csv-normalizer.js';
@@ -47,14 +55,28 @@ import { OnboardingCoordinator } from '../services/onboarding-coordinator.js';
 import { RepositoryInvitationService } from '../services/repository-invitations.js';
 import { withRepositoryRecovery } from '../services/repository-operation-recovery.js';
 import { discoverUserStorageBranches, verifyRestoredStorageBranch } from '../services/user-storage-branch.js';
-import { addTimeForSender, assertMessageAllowed, cachedViewRequest, dayRangeForSender, destinationIdForCompletedMutation, entryTaskSearchForSender, optionalBillable, requestedStartDestinationId, taskUrlForParticipantLoad, taskUrlForStart, taskUrlForTimelineSwitch, weekRangeForSender } from './message-policy.js';
+import { analyticsRequest, pricingRequest, taskWorkRequest, addTimeForSender, agentCollectorRequest, agentMatchingRequest, agentMatchingStatusRequest, agentSemanticRequest, agentWorkflowRequest, assertMessageAllowed, cachedViewRequest, dayRangeForSender, destinationIdForCompletedMutation, entryTaskSearchForSender, optionalBillable, requestedStartDestinationId, taskUrlForParticipantLoad, taskUrlForStart, taskUrlForTimelineSwitch, weekRangeForSender } from './message-policy.js';
 import { activeDestinationId, requireConfiguredDestinationId, resolveStartDestinationId, selectReadDestinations, syncPendingAll } from './destination-runtime.js';
 import { emitClockifyMigrationProgress, isClockifyProgressRequestId, registerClockifyMigrationProgressPort } from './clockify-migration-progress.js';
+import { GitAIReader } from '../services/git-ai.js';
+import { projectAI } from '../domain/git-ai-records.js';
+import { createPriceLoader, pricingOrigin } from '../domain/ai-pricing.js';
 import { SerialExecutor } from './serial-executor.js';
 import { ClockifyGitHubRequestCounter } from './clockify-github-request-counter.js';
 import { ConfigurationLoadCoordinator, finalizeTaskLoad, refreshTaskState } from './task-load.js';
 
-const store = new ChromeStore();
+const gitAI = new GitAIReader(new IndexedDbBackend(undefined, 'clockoli-git-ai-cache'));
+const store = new ChromeStore(undefined, async () => {
+  await resetAgentActivity();
+  await ensureAgentAlarm();
+  await gitAI.clear();
+});
+const priceCache = new IndexedDbBackend(undefined, 'clockoli-public-prices');
+const loadAIPrices = createPriceLoader({
+  allowed: () => chrome.permissions.contains({ origins: [pricingOrigin] }),
+  read: async () => (await priceCache.getMany(['snapshot'])).snapshot,
+  write: snapshot => priceCache.setMany({ snapshot }),
+});
 const executor = new SerialExecutor();
 const acceptanceExecutor = new SerialExecutor();
 const loadCoordinator = new ConfigurationLoadCoordinator(executor);
@@ -726,6 +748,89 @@ async function loadTaskParticipants(message, sender, extensionOrigin) {
   finally { if (reportLoads.get(loadKey)?.promise === promise) reportLoads.delete(loadKey); }
 }
 
+async function personalAnalyticsBranch(config, github, auth) {
+  const owner = /^clockoli\/users\/([1-9]\d*)$/.exec(config.branch)?.[1];
+  const expected = config.restoredStorageUserId ?? auth.githubUserId;
+  return owner && (expected == null || owner === String(expected))
+    ? { id: owner, branch: config.branch, github, login: await destinationUser(config, auth) } : null;
+}
+
+function appendAnalyticsHuman(result, scopedHuman, projection, config, member, firstTask) {
+  const indices = new Map(projection.tasks.flatMap((task, index) => task.url ? [[task.url, index + firstTask]] : []));
+  for (const row of scopedHuman) {
+    const url = row.taskUrl;
+    if (!url) continue;
+    if (!indices.has(url)) {
+      indices.set(url, result.tasks.length);
+      result.tasks.push({ kind: 'url', id: 'url:' + url, url, title: row.taskTitle || url, owner: member.id,
+        destinationId: config.id, humanAvailable: true });
+    }
+    result.human.push({ task: indices.get(url), owner: member.id, start: Date.parse(row.startedAt), end: Date.parse(row.endedAt) });
+  }
+}
+
+async function loadGitTaskWork(range, analytics = false) {
+  const snapshot = await configuredSnapshot({ localOnly: true });
+  const { auth } = snapshot;
+  if (!auth) return null;
+  const end = Date.now();
+  range ??= { start: end - 30 * 86400000, end };
+  const result = { source: 'git', from: range.start, to: range.end, generated: null, tasks: [], work: [],
+    revisions: [], stale: false, unavailable: false };
+  const configs = selectReadDestinations(snapshot);
+  if (analytics) Object.assign(result, { human: [], incompleteOwners: [], configured: configs.length > 0 });
+  const branches = new Set();
+  for (const config of configs) {
+    if (!config.repoId) continue;
+    const github = githubForConfig(config);
+    const member = await personalAnalyticsBranch(config, github, auth);
+    if (!member) {
+      if (analytics) result.unavailable = result.humanUnavailable = true;
+      continue;
+    }
+    const key = JSON.stringify([config.repoId, member.branch]);
+    if (branches.has(key)) continue;
+    branches.add(key);
+    const authority = JSON.stringify([snapshot.authGeneration, snapshot.generation, config.id]);
+    let ai;
+    try {
+      ai = await gitAI.load(member.github, key, authority);
+    } catch {
+      result.unavailable = true;
+      // For an unreadable branch do not request or retain its human data either.
+      if (analytics) result.humanUnavailable = true;
+      continue;
+    }
+    result.revisions.push(ai.revision);
+    result.stale ||= ai.stale;
+    if (!ai.records.length && !analytics) continue;
+    for (const r of ai.records) result.generated = Math.max(result.generated ?? 0, r.updated);
+    const human = member.login ? await new ReportService({ github: member.github, cache: store, cacheGeneration: snapshot.generation })
+      .loadUserRange({ startDate: '0001-01-01', endDate: new Date(Math.min(253402300799999, range.end + 86400000)).toISOString().slice(0, 10) },
+        member.login, { signal: AbortSignal.timeout(10000) }, { maxFiles: 240, maxBytes: 100 * 1024 * 1024, maxRecords: 500000 }).catch(() => null) : null;
+    if (analytics && human == null) result.incompleteOwners.push(member.id);
+    const scoped = human?.filter(row => row.actor?.kind === 'human' &&
+      Date.parse(row.endedAt) > range.start && Date.parse(row.startedAt) < range.end)
+      .map(row => ({ ...row, startedAt: new Date(Math.max(range.start, Date.parse(row.startedAt))).toISOString(),
+        endedAt: new Date(Math.min(range.end, Date.parse(row.endedAt))).toISOString() })) ?? [];
+    const prefix = analytics ? key + ':' : config.id + ':';
+    const projection = projectAI(ai.records, scoped, prefix, range);
+    const firstTask = result.tasks.length;
+    result.tasks.push(...projection.tasks.map(task => ({ ...task, destinationId: config.id, humanAvailable: human != null,
+      ...(analytics && { owner: member.id }) })));
+    for (const row of projection.work) result.work.push({ ...row, tasks: row.tasks.map(id => firstTask + id),
+      ...(analytics && { owner: member.id }) });
+    if (analytics) appendAnalyticsHuman(result, scoped, projection, config, member, firstTask);
+  }
+  if (analytics && configs.length && !branches.size) {
+    result.unavailable = true;
+    result.humanUnavailable = true;
+  }
+  const current = await configuredSnapshot({ localOnly: true });
+  if (!current.auth || current.authGeneration !== snapshot.authGeneration || current.generation !== snapshot.generation) return null;
+  return result;
+}
+
 async function loadTimes(message, sender) {
   const requestedRange = message.payload || {};
   const start = typeof requestedRange.startDate === 'string' ? new Date(`${requestedRange.startDate}T00:00:00Z`) : null;
@@ -741,7 +846,7 @@ async function loadTimes(message, sender) {
   const { auth } = snapshot, destinations = selectReadDestinations(snapshot, message.payload || {});
   if (!auth || !destinations.length) return { configured: false, recent: [] };
   const requestOwner = sender?.documentId ?? sender?.tab?.id ?? sender?.url ?? 'extension';
-  const loadKey = `all:times:${requestOwner}${message.search === true ? ':search' : ''}`, previous = reportLoads.get(loadKey);
+  const loadKey = `all:times:${requestOwner}${message.agentMatching === true ? ':agent-matching' : message.search === true ? ':search' : ''}`, previous = reportLoads.get(loadKey);
   if (previous) {
     previous.controller.abort();
     await previous.promise.catch(() => {});
@@ -1386,6 +1491,7 @@ async function replaceFullLocalData(operation) {
   // before replacing storage. The transition ends when the transaction ends,
   // not when an extension page happens to restart this worker.
   globalThis.clockoliLocalDataTransitioning = true;
+  globalThis.clockoliLocalDataEpoch = (globalThis.clockoliLocalDataEpoch ?? 0) + 1;
   const brokers = [currentCredentialProvider, pendingCredentialProvider];
   try {
     // Read-only GitHub requests can refresh credentials outside the mutation
@@ -1428,6 +1534,64 @@ async function handle(message, sender) {
   const extensionOrigin = chrome.runtime.getURL('');
   assertMessageAllowed(message.type, sender, extensionOrigin);
   if (globalThis.clockoliLocalDataTransitioning) throw new Error('Clockoli is reloading after a local data change.');
+  if (message.type === 'GET_AI_PRICING') {
+    pricingRequest(message, sender, extensionOrigin);
+    return loadAIPrices();
+  }
+  if (message.type === 'LOAD_AI_ANALYTICS') {
+    return loadGitTaskWork(analyticsRequest(message, sender, extensionOrigin), true);
+  }
+  if (message.type === 'GET_TASK_WORK') {
+    return loadGitTaskWork(taskWorkRequest(message, sender, extensionOrigin));
+  }
+  if (message.type === 'AGENT_MATCHING_STATUS') {
+    agentMatchingStatusRequest(message, sender, extensionOrigin);
+    const providers = Object.fromEntries(await Promise.all(['codex', 'claude'].map(async provider => {
+      const root = await getAgentRootState(provider), health = await getAgentHealth(provider);
+      return [provider, { connected: Boolean(root), paused: Boolean(root?.paused), permission: health?.permission || 'unknown' }];
+    })));
+    return { providers };
+  }
+  if (message.type === 'AGENT_SEMANTIC_CLASSIFY') {
+    const request = agentSemanticRequest(message, sender, extensionOrigin);
+    const root = await getAgentRootState('codex');
+    if (!root || root.paused || root.rootId !== request.rootId ||
+        await root.handle.queryPermission({mode:'read'}) !== 'granted') throw new Error('Agent source access changed; prepare again');
+    return classifySemantic(request, { hasPermission: origin => chrome.permissions.contains({ origins: [origin] }) });
+  }
+  if (message.type === 'AGENT_MATCHING_DIAGNOSTICS' || message.type === 'AGENT_SEMANTIC_PREVIEW') {
+    const { date } = agentMatchingRequest(message, sender, extensionOrigin);
+    const day = new Date(date + 'T00:00:00');
+    const next = new Date(day); next.setDate(next.getDate() + 1);
+    const monday = new Date(date + 'T00:00:00Z');
+    monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+    const sunday = new Date(monday); sunday.setUTCDate(sunday.getUTCDate() + 6);
+    const loaded = await loadTimes({ agentMatching: true, payload: {
+      startDate: monday.toISOString().slice(0, 10), endDate: sunday.toISOString().slice(0, 10),
+    } }, sender);
+    const state = await globalTrackerState();
+    const records = [...(loaded.recent || [])];
+    if (state.active) records.push({ ...state.active, endedAt: new Date().toISOString(), active: true });
+    return getAgentMatchingDiagnostics(records, day.getTime(), next.getTime(), {
+      partial: !loaded.configured || Boolean(loaded.partial || loaded.conflicts?.length),
+      semantic: message.type === 'AGENT_SEMANTIC_PREVIEW',
+      loadDescription: message.type === 'AGENT_SEMANTIC_PREVIEW' ? async url => {
+        const task = githubTask(url);
+        if (!task) return null;
+        const client = new GitHubClient({credentialProvider:currentCredentialProvider, requestTimeoutMs:5000});
+        const result = await client.request('/repos/'+task.repository+'/issues/'+task.number);
+        return typeof result?.body === 'string' ? result.body : null;
+      } : null,
+    });
+  }
+  if (message.type === 'AGENT_WORKFLOW_SUMMARY') {
+    return getAgentCollectorStatus(agentWorkflowRequest(message, sender, extensionOrigin));
+  }
+  if (message.type === 'AGENT_COLLECTOR_STATUS' || message.type === 'AGENT_COLLECTOR_CONTROL') {
+    const request = agentCollectorRequest(message, sender, extensionOrigin);
+    if (request.action === 'status') return getAgentCollectorStatus();
+    return controlAgentCollector(request.provider, request.action);
+  }
   if (message.type === 'CONSUME_TOOLBAR_TASK_CONTEXT') {
     if (sender?.url !== chrome.runtime.getURL('src/times/times.html')) {
       throw new Error('Only Activity can consume the toolbar task context');
@@ -1884,6 +2048,7 @@ async function handle(message, sender) {
     try {
       if (pendingPull) await pendingPull.catch(() => {});
       const result = await store.clearLocalCache();
+      await gitAI.clear().catch(() => {});
       destinationValidationCache.clear();
       return result;
     } finally {
@@ -1898,7 +2063,8 @@ async function handle(message, sender) {
     if (message.type === 'RESET_FULL_LOCAL_DATA') {
       if (Object.keys(message).length !== 1) throw new Error('Invalid local reset request.');
       return replaceFullLocalData(async () => {
-        await store.resetFullLocalData();
+        // The worker invalidates in-flight bridge captures before a full reset.
+        await store.resetFullLocalData({ preserveTrackingRevision: false });
         return { reset: true };
       });
     }
@@ -2475,7 +2641,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   const reportReadOnly = ['LOAD_REPORT', 'LOAD_MY_TIME_OFF', 'LOAD_TEAM_TIME_OFF', 'LOAD_TASK_PARTICIPANTS', 'CANCEL_REPORT', 'GET_EXCHANGE_RATES'].includes(message?.type);
   const localStateRead = ['GET_STATE', 'GET_PAGE_STATE'].includes(message?.type) && !message?.refresh;
-  const readOnly = reportReadOnly || localStateRead || ['GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS', 'GET_TIME_OFF_SETTINGS', 'GET_TIME_OFF_NOTIFICATION_PREFERENCE', 'CHECK_TIME_OFF_TASK'].includes(message?.type);
+  const readOnly = reportReadOnly || localStateRead || ['GET_TASK_WORK', 'LOAD_AI_ANALYTICS', 'GET_AI_PRICING', 'AGENT_MATCHING_DIAGNOSTICS', 'AGENT_MATCHING_STATUS', 'AGENT_SEMANTIC_PREVIEW', 'AGENT_SEMANTIC_CLASSIFY', 'GET_CACHED_VIEW', 'LOAD_TASKS', 'LOAD_TIMES', 'GET_STOPPED_OVERLAP', 'GET_ACTIVE_START_CONFLICT', 'GET_PENDING_COMPLETION_CONFLICT', 'GET_QUEUED_START_RECOVERY', 'SEARCH_TASKS', 'SEARCH_ENTRY_TASKS', 'GET_ONBOARDING_STATE', 'RESUME_DEVICE_FLOW', 'DISCOVER_REPOSITORIES', 'GET_ADDON_SETTINGS', 'GET_CLOCKIFY_MIGRATION_PREVIEW', 'SEARCH_INVITEE_USERS', 'SEARCH_CLOCKIFY_GITHUB_USERS', 'LOAD_REPOSITORY_COLLABORATORS', 'GET_TIME_OFF_SETTINGS', 'GET_TIME_OFF_NOTIFICATION_PREFERENCE', 'CHECK_TIME_OFF_TASK'].includes(message?.type);
   const changesConfiguration = ['SAVE_CONFIG', 'UPDATE_DISPLAY_PREFERENCES', 'IMPORT_SETTINGS', 'EXPORT_FULL_LOCAL_BACKUP', 'IMPORT_FULL_LOCAL_BACKUP', 'RESET_FULL_LOCAL_DATA', 'CLEAR_LOCAL_CACHE', 'CHECK_REPOSITORY_ACCESS', 'SELECT_REPOSITORY', 'SET_DEFAULT_DESTINATION', 'REMOVE_DESTINATION', 'DISCONNECT_GITHUB_APP', 'CLEAR_LOCAL_CONFIGURATION', 'INVITE_REPOSITORY_USER', 'SAVE_TIME_OFF_SETTINGS', 'SAVE_TIME_OFF_NOTIFICATION_PREFERENCE'].includes(message?.type);
   let operation;
   if (changesConfiguration) {
@@ -2815,16 +2981,58 @@ async function applyToolbarClickMode(mode) {
 
 // The extension has no default popup. Restore the saved choice on worker startup.
 void store.getToolbarClickMode().then(applyToolbarClickMode).catch(() => console.warn('Could not configure toolbar click behavior.'));
+const PERSONAL_TIME_BRIDGE_ALARM = 'personal-time-bridge';
+let personalTimeBridgeAlarmRegistration = null;
+function ensurePersonalTimeBridgeAlarm() {
+  if (!personalTimeBridgeAlarmRegistration) {
+    personalTimeBridgeAlarmRegistration = (async () => {
+      let operation = 'get';
+      try {
+        const existing = await chrome.alarms.get(PERSONAL_TIME_BRIDGE_ALARM);
+        if (existing?.periodInMinutes === 1) return;
+        operation = 'create';
+        await chrome.alarms.create(PERSONAL_TIME_BRIDGE_ALARM, { periodInMinutes: 1 });
+      } catch {
+        // Keep the diagnostic free of browser error text and local data.
+        console.warn(`Clockoli personal-time-bridge alarm registration failed (${operation})`);
+      }
+    })().finally(() => { personalTimeBridgeAlarmRegistration = null; });
+  }
+  return personalTimeBridgeAlarmRegistration;
+}
+let personalTimeBridgeRun = null;
+function servicePersonalTimeBridgeAlarm() {
+  if (globalThis.clockoliLocalDataTransitioning) return Promise.resolve();
+  if (!personalTimeBridgeRun) {
+    const epoch = globalThis.clockoliLocalDataEpoch;
+    personalTimeBridgeRun = servicePersonalTimeBridge({
+      getHandle: getPersonalTimeBridgeHandle, store, githubForConfig,
+      readSnapshot: readPersonalTimeSnapshot, writeTransport: writePersonalTimeTransport,
+      commitMarker: publish => acceptanceExecutor.run(() => executor.run(() => {
+        if (epoch !== globalThis.clockoliLocalDataEpoch || globalThis.clockoliLocalDataTransitioning) {
+          throw new Error('Clockoli local data changed during bridge capture');
+        }
+        return publish();
+      })),
+    }).finally(() => { personalTimeBridgeRun = null; });
+  }
+  return personalTimeBridgeRun;
+}
 chrome.runtime.onInstalled.addListener(details => {
   scheduleSync();
+  void ensureAgentAlarm().catch(() => {});
+  void ensurePersonalTimeBridgeAlarm();
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
 });
 chrome.action.onClicked.addListener(tab => {
   void toggleActionSurface(tab).catch(() => {});
 });
-chrome.runtime.onStartup.addListener(() => { scheduleSync(); });
+chrome.runtime.onStartup.addListener(() => { scheduleSync(); void ensureAgentAlarm().catch(() => {}); void ensurePersonalTimeBridgeAlarm(); });
 chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === PERSONAL_TIME_BRIDGE_ALARM) void servicePersonalTimeBridgeAlarm();
+  if (alarm.name === AGENT_ALARM) void scanAgentActivity('alarm').catch(() => {});
   if (alarm.name === 'sync-pending') {
+    void ensurePersonalTimeBridgeAlarm();
     void syncPendingNow().catch(() => {}).finally(() => pullRemoteNow().catch(() => {}));
   }
   if (alarm.name === 'sync-pending-idle-fallback') void syncPendingNow().catch(() => {});
@@ -2833,3 +3041,5 @@ chrome.alarms.onAlarm.addListener(alarm => {
 });
 
 scheduleSync();
+void ensureAgentAlarm().catch(() => {});
+void ensurePersonalTimeBridgeAlarm();

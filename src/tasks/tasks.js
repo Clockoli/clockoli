@@ -307,6 +307,8 @@ function rebuildList(tasks) {
       title.textContent = task.title; title.title = task.title; title.setAttribute('style', `color:${taskColor(task)}`); copy.append(title);
     }
     copy.append(url);
+    const resources = taskWorkButton?.(task.taskUrl, task.destinationId);
+    if (resources) copy.append(resources);
     const timeRepository = task.timeRepository || task.timeRepositories?.[0];
     if (state.timeRepositoryCount > 1 && !navigable && timeRepository) {
       const repository = document.createElement('span'); repository.className = 'task-repository';
@@ -451,6 +453,11 @@ async function initializeTasks() {
   } catch { /* a missing or unreadable snapshot must not block the live read */ }
   if (state.requestId === 0) void load();
 }
+let taskWorkButton = null;
+$('task-list').addEventListener('clockoli:task-work', event => {
+  taskWorkButton = event.detail;
+  render();
+});
 void initializeTasks();
 
 mountRunningStatus($('running-status'), { send, onChange: load });
