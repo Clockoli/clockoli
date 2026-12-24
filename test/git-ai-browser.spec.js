@@ -95,13 +95,32 @@ test('Activity restores AI badges when a running timer redraws calendar cards', 
         const before = labels();
         api.__timeline._updateRunningTaskIncremental(now + 1000);
         await Promise.resolve();
-        return [before, labels()];
+        const after = labels();
+        const start=day+13*hour, end=start+hour/2;
+        api.setTaskWork(calendarWork({
+          source:'git',from:day,to:day+86400000,generated:now,
+          tasks:Array.from({length:6},(_,i)=>({url:i===0 ? url : url+(i+1),title:'Concurrent '+i,human:[]})),
+          work:Array.from({length:6},(_,i)=>({kind:'operation',key:String(i),agent:'hermes',tasks:[i],duration:String(end-start),end,interval:[start,end]})),
+        }));
+        const marks=[...root.querySelectorAll('.work-mark')];
+        const distinct=new Set(marks.map(mark=>mark.style.left)).size;
+        const heights=marks.map(mark=>mark.style.height);
+        root.querySelector('.work-overflow').click();
+        const choices=[...document.querySelectorAll('dialog[open] .work-open')];
+        const choiceTitles=choices.map(choice=>choice.textContent.split(' · ')[0]);
+        choices.at(-1).click();
+        const opened=document.querySelector('dialog[open] h2')?.textContent;
+        document.querySelector('dialog[open]')?.close();
+        return {before,after,distinct,heights,choiceTitles,opened};
       } finally {
         api.destroy();
         host.remove();
       }
     });
-    expect(badges).toEqual([['Human 1:00 · AI 0:30', 'Human 4:00 · AI 0:30'], ['Human 1:00 · AI 0:30', 'Human 4:00 · AI 0:30']]);
+    expect(badges).toMatchObject({ before:['Human 1:00 · AI 0:30','Human 4:00 · AI 0:30'],
+      after:['Human 1:00 · AI 0:30','Human 4:00 · AI 0:30'],distinct:4,
+      choiceTitles:['Concurrent 3','Concurrent 4','Concurrent 5'],opened:'Concurrent 5'});
+    expect(new Set(badges.heights).size).toBe(1);
   } finally {
     await context?.close();
     await rm(profile, { recursive: true, force: true });

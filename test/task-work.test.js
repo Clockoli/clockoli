@@ -197,3 +197,17 @@ test('visible, restored and foreground pages refresh without an old response win
   await Promise.resolve();
   assert.deepEqual(seen, [2, 3, undefined]);
 });
+
+test('AI calendar lanes preserve interval boundaries and expose concurrent overflow', async () => {
+  const { calendarRailLayout } = await import('../src/ui/task-work.js');
+  const marks = [ [1,10], [1,10], [1,10], [1,3], [2,8], [8,9], [10,11] ]
+    .map(([start,end],id)=>({start,end,id}));
+  const result = calendarRailLayout(marks);
+  assert.equal(result.width,24);
+  assert.deepEqual(result.lanes.map(({id,lane,start,end})=>[id,lane,start,end]),[
+    [0,0,1,10],[1,1,1,10],[2,2,1,10],[6,0,10,11],
+  ]);
+  assert.deepEqual(result.overflow.map(({start,end,marks})=>[start,end,marks.map(m=>m.id)]),[
+    [1,8,[3,4]],[8,9,[5]],
+  ]);
+});

@@ -58,6 +58,7 @@ function elapsedOutside(rows, task, elapsed) {
 }
 
 function timingSource(row) {
+  if (row.basis === 'background-tool') return 'Background tool · lifetime observed through native exit receipt';
   if (row.basis === 'derived-prefix') return 'Parent · derived through last event';
   if (row.basis === 'derived-parent' || row.basis === 'derived-owned-parent') return 'Parent · derived';
   if (row.basis === 'event-turn') return 'Derived from turn events';
@@ -101,6 +102,7 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
     const modelCoverageOpen=content.querySelector('.model-coverage')?.open;
     const profile = resourceProfile(rows,human,prices?.catalog,incomplete);
     const metrics=node('dl','profile-metrics');
+    const background=exactSum(rows.filter(row=>row.basis==='background-tool' && measured(row)), 'duration');
     const values=[
       ['Human tracked',duration(human),false],
       ['AI execution',duration(profile.execution),profile.partialTime && profile.execution!=null],
@@ -126,6 +128,7 @@ function showGitDetails(data, { task, day, rows, human, interval, entry }) {
     priceInfo.replaceChildren();
     if (values.some(value=>value[2])) priceInfo.append(node('p','','Partial values show the available measurements. Some activity is missing.'));
     if (incomplete) content.append(node('p','work-foot','Some Git data could not be refreshed.'));
+    if (background != null) content.append(node('p','work-foot','AI execution includes '+duration(background)+' of background tool lifetime. Concurrent operations can overlap.'));
     if (profile.shared) priceInfo.append(node('p','','Shared work appears in each linked task and counts once in daily totals.'));
     if (prices?.asOf) {
       const source=node('p','');
@@ -327,9 +330,11 @@ const railStyle = `
       .work-day span:first-child { font-size:0; }
       .work-day span:first-child::after { content:attr(data-short); font-size:10px; }
     }
-    .work-rail { position:absolute; width:6px; pointer-events:none; z-index:5; overflow:hidden; }
+    .work-rail { position:absolute; pointer-events:none; z-index:5; overflow:hidden; }
     .work-mark { position:absolute; left:0; width:6px; min-height:1px; border-radius:2px; box-shadow:0 0 0 1px var(--tt-panel); pointer-events:auto; }
     .work-point { position:absolute; width:6px; height:6px; padding:0; border:2px solid; border-radius:50%; box-sizing:border-box; cursor:pointer; pointer-events:auto; background:var(--tt-panel); }
+    .work-overflow { background:var(--tt-text); color:var(--tt-panel); }
+    .work-concurrent button { display:block; margin:6px 0; text-align:left; }
     .work-mark:hover, .work-mark:focus-visible { outline:2px solid var(--tt-text); outline-offset:-1px; }
     .work-entry { position:absolute; right:7px; bottom:7px; border-radius:4px; background:var(--tt-panel); color:var(--tt-text); padding:2px 4px; }
     .work-entry:hover { text-decoration:underline; }
@@ -357,6 +362,46 @@ const railStyle = `
     }
     .work-open { color:var(--fgColor-accent, #0969da); white-space:normal; text-align:left; }
 `;
+
+// Leave three individual lanes available. Any additional intervals are
+// grouped only while their union is continuous and each remains inspectable.
+export function calendarRailLayout(marks) {
+  const ends = [];
+  const overflow = [];
+  const lanes = [];
+  for (const mark of [...marks].sort((a,b)=>a.start-b.start || b.end-a.end)) {
+    let lane = ends.findIndex(end=>end<=mark.start);
+    if (lane < 0) lane = ends.length;
+    if (lane < 3) {
+      ends[lane] = mark.end;
+      lanes.push({ ...mark, lane });
+      continue;
+    }
+    const previous = overflow.at(-1);
+    if (previous && mark.start < previous.end) {
+      previous.end = Math.max(previous.end, mark.end);
+      previous.marks.push(mark);
+    } else overflow.push({ start:mark.start, end:mark.end, lane:3, marks:[mark] });
+  }
+  return { lanes, overflow, width:6*(overflow.length ? 4 : Math.max(1,ends.length)) };
+}
+
+function showConcurrent(data, marks) {
+  document.querySelector('dialog.task-work')?.close();
+  const dialog = node('dialog','task-work work-concurrent');
+  const title=node('h2','','Overlapping AI intervals');
+  dialog.append(action('work-close','×','Close details',()=>dialog.close()),title);
+  dialog.setAttribute('aria-label',title.textContent);
+  for (const mark of marks) {
+    for (const task of mark.row.tasks) {
+      const label=(data.tasks[task].title || data.tasks[task].url)+' · '+clock(mark.start)+' – '+clock(mark.end);
+      dialog.append(action('work-open',label,mark.label,()=>showTask(data,task,mark.row)));
+    }
+  }
+  document.body.append(dialog);
+  dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+  dialog.showModal();
+}
 
 export function calendarWork(data) {
   const visible = data ? inRange(data.work, data.from, periodEnd(data)) : [];
@@ -401,7 +446,7 @@ export function calendarWork(data) {
       memo.set(header, key);
       rail = node('div', 'work-rail');
       rail.dataset.day = String(start);
-      rail.style.left = 'calc(' + header.style.left + ' + ' + header.style.width + ' - 7px)';
+      const marks = [];
       rail.style.top = metrics.headerHeight + 'px';
       rail.style.height = metrics.height - metrics.headerHeight + 'px';
       const y = at => {
@@ -424,11 +469,22 @@ export function calendarWork(data) {
         const [a, b] = interval;
         const title = row.tasks.map(i => data.tasks[i].title || data.tasks[i].url).join(' · ');
         const label = title + ' · ' + agentName(row.agent) + ' · ' + clock(a) + ' – ' + clock(b) + ' · ' + duration(b - a) + ' · ' + timingSource(row);
-        const mark = action('work-mark', '', label, () => showTask(data, row.tasks[0], row));
-        const colors = row.tasks.map(i => color(data.tasks[i]));
-        mark.style.background = colors.length === 1 ? colors[0] : 'linear-gradient(to right,' + colors.map((c, i) => c + ' ' + (100 * i / colors.length) + '% ' + (100 * (i + 1) / colors.length) + '%').join(',') + ')';
-        mark.style.top = y(a) + 'px';
-        mark.style.height = Math.max(1, y(b) - y(a)) + 'px';
+        marks.push({ start:a, end:b, row, label });
+      }
+      const layout=calendarRailLayout(marks);
+      rail.style.width=layout.width+'px';
+      rail.style.left='calc('+header.style.left+' + '+header.style.width+' - '+(layout.width+1)+'px)';
+      for (const band of [...layout.lanes,...layout.overflow]) {
+        const mark=band.marks
+          ? action('work-mark work-overflow','',band.marks.length+' additional AI intervals',()=>showConcurrent(data,band.marks))
+          : action('work-mark','',band.label,()=>band.row.tasks.length>1 ? showConcurrent(data,[band]) : showTask(data,band.row.tasks[0],band.row));
+        if (band.row) {
+          const colors=band.row.tasks.map(i=>color(data.tasks[i]));
+          mark.style.background=colors.length===1 ? colors[0] : 'linear-gradient(to right,'+colors.map((c,i)=>c+' '+(100*i/colors.length)+'% '+(100*(i+1)/colors.length)+'%').join(',')+')';
+        }
+        mark.style.left=(layout.width-6*(band.lane+1))+'px';
+        mark.style.top=y(band.start)+'px';
+        mark.style.height=Math.max(1,y(band.end)-y(band.start))+'px';
         rail.append(mark);
       }
       canvas.append(rail);

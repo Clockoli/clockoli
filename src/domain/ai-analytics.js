@@ -2,7 +2,7 @@ import { filterWork, inRange, intervalOf, summarize } from './ai-work.js';
 
 export const metricDefinitions = {
   human: 'Completed human tracking intervals in the selected dates, people and tasks. Agent and model filters do not allocate human time.',
-  duration: 'Cumulative measured AI execution. Includes timed and aggregate-only native measurements, selected by completion time.',
+  duration: 'Cumulative AI execution, including observed background tool lifetime where available. Concurrent operations can overlap. Selected by completion time.',
   elapsed: 'Union of confirmed AI intervals clipped to the period. Overlapping intervals count once.',
   tokens: 'Native reported total tokens, counted once per measurement. Shared session totals stay at session scope.',
   requests: 'Deduplicated confirmed logical requests. A request can appear under several tasks or models.',
